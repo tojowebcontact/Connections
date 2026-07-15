@@ -51,7 +51,17 @@
           "description": "Last updated timestamp."
         }
       },
-      "required": ["userId", "name", "avatar", "completedIds", "perfectGrids", "dailyStreak", "totalGamesPlayed", "wins", "attemptsDistribution"]
+      "required": [
+        "userId",
+        "name",
+        "avatar",
+        "completedIds",
+        "perfectGrids",
+        "dailyStreak",
+        "totalGamesPlayed",
+        "wins",
+        "attemptsDistribution"
+      ]
     },
     "GameState": {
       "title": "Game State",
@@ -90,7 +100,15 @@
           "format": "date-time"
         }
       },
-      "required": ["userId", "puzzleId", "solvedCats", "lives", "guesses", "selectedWords", "isFinished"]
+      "required": [
+        "userId",
+        "puzzleId",
+        "solvedCats",
+        "lives",
+        "guesses",
+        "selectedWords",
+        "isFinished"
+      ]
     }
   },
   "firestore": {

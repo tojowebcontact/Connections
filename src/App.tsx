@@ -1,27 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  HelpCircle, 
-  RefreshCw, 
-  X, 
-  Check, 
-  Trash2, 
-  Sparkles, 
-  Share2, 
-  Award, 
-  ChevronRight, 
-  ChevronLeft,
+import {
+  HelpCircle,
+  RefreshCw,
+  X,
+  Check,
+  Trash2,
+  Sparkles,
+  Share2,
+  Award,
+  ChevronRight,
   Star,
-  Zap,
   Crown,
-  Volume2, 
-  VolumeX, 
+  Volume2,
+  VolumeX,
   History,
   BookOpen,
   Calendar,
   Layers,
   Clock,
-  User,
   Medal,
   Play,
   Flame,
@@ -32,130 +29,222 @@ import {
   Lock,
   LogIn,
   LogOut,
-  Mail,
-  ShieldAlert
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { PUZZLES } from './puzzles';
-import { Category, Puzzle, WordItem, GameHistoryState } from './types';
+import { Puzzle, WordItem, GameHistoryState } from './types';
 
 // Firebase authentication and firestore imports
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { 
-  onAuthStateChanged, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   signOut,
   signInWithPopup,
   GoogleAuthProvider,
-  updateProfile as firebaseUpdateProfile
+  updateProfile as firebaseUpdateProfile,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 
 // Chapters config
 const CHAPTERS = [
-  { id: 1, name: "Chapitre 1 : Les Fondations", description: "Initiez-vous aux mécaniques subtiles de la langue française.", range: [1, 5] },
-  { id: 2, name: "Chapitre 2 : Délices & Terroir", description: "Explorez la gastronomie, les herbes aromatiques et la culture française.", range: [6, 10] },
-  { id: 3, name: "Chapitre 3 : Art, Jeux & Voyage", description: "Volez d'arts visuels en théâtres et de gares ferroviaires en échiquiers.", range: [11, 15] },
-  { id: 4, name: "Chapitre 4 : Sciences & Cosmos", description: "Plongez dans l'étude des particules, constellations et sciences fondamentales.", range: [16, 20] },
-  { id: 5, name: "Chapitre 5 : L'Art des Mots", description: "Défiez le jargon ultime, les verlan, anagrammes et les doubles sens retors.", range: [21, 25] },
+  {
+    id: 1,
+    name: 'Chapitre 1 : Les Fondations',
+    description: 'Initiez-vous aux mécaniques subtiles de la langue française.',
+    range: [1, 5],
+  },
+  {
+    id: 2,
+    name: 'Chapitre 2 : Délices & Terroir',
+    description: 'Explorez la gastronomie, les herbes aromatiques et la culture française.',
+    range: [6, 10],
+  },
+  {
+    id: 3,
+    name: 'Chapitre 3 : Art, Jeux & Voyage',
+    description: "Volez d'arts visuels en théâtres et de gares ferroviaires en échiquiers.",
+    range: [11, 15],
+  },
+  {
+    id: 4,
+    name: 'Chapitre 4 : Sciences & Cosmos',
+    description: "Plongez dans l'étude des particules, constellations et sciences fondamentales.",
+    range: [16, 20],
+  },
+  {
+    id: 5,
+    name: "Chapitre 5 : L'Art des Mots",
+    description: 'Défiez le jargon ultime, les verlan, anagrammes et les doubles sens retors.',
+    range: [21, 25],
+  },
 ];
 
 const normalizeText = (text: string): string => {
   return text
     .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "") // Remove accents
-    .replace(/[^a-z0-9]/g, " ") // Replace non-alphanumeric with spaces
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '') // Remove accents
+    .replace(/[^a-z0-9]/g, ' ') // Replace non-alphanumeric with spaces
     .trim()
-    .replace(/\s+/g, " "); // Collapse multiple spaces
+    .replace(/\s+/g, ' '); // Collapse multiple spaces
 };
 
 const FORBIDDEN_GENERIC_KEYWORDS = new Set([
-  "mot", "mots", "groupe", "groupes", "liste", "listes", "type", "types", 
-  "chose", "choses", "truc", "trucs", "item", "items", "categorie", "categories",
-  "element", "elements", "ensemble", "ensembles", "truque", "truques", "machin", "machins",
-  "objet", "objets", "nom", "noms", "verbe", "verbes", "terme", "termes", "genre", "genres"
+  'mot',
+  'mots',
+  'groupe',
+  'groupes',
+  'liste',
+  'listes',
+  'type',
+  'types',
+  'chose',
+  'choses',
+  'truc',
+  'trucs',
+  'item',
+  'items',
+  'categorie',
+  'categories',
+  'element',
+  'elements',
+  'ensemble',
+  'ensembles',
+  'truque',
+  'truques',
+  'machin',
+  'machins',
+  'objet',
+  'objets',
+  'nom',
+  'noms',
+  'verbe',
+  'verbes',
+  'terme',
+  'termes',
+  'genre',
+  'genres',
 ]);
 
 const getKeywordsForCategory = (categoryName: string): string[] => {
   const normalizedName = normalizeText(categoryName);
-  const wordsInName = normalizedName.split(" ").filter(w => w.length > 1);
-  
+  const wordsInName = normalizedName.split(' ').filter((w) => w.length > 1);
+
   // Base keywords are the significant words of the category name
-  const stopWords = ["de", "du", "des", "le", "la", "les", "un", "une", "en", "par", "pour", "dans", "sur", "avec", "sans", "sous", "et", "ou", "ce", "cet", "cette", "ces", "d", "l", "qu", "que", "qui", "par", "finit", "avec"];
-  const filteredWords = wordsInName.filter(w => !stopWords.includes(w) && !FORBIDDEN_GENERIC_KEYWORDS.has(w) && !FORBIDDEN_GENERIC_KEYWORDS.has(cleanWordPlural(w)));
-  
+  const stopWords = [
+    'de',
+    'du',
+    'des',
+    'le',
+    'la',
+    'les',
+    'un',
+    'une',
+    'en',
+    'par',
+    'pour',
+    'dans',
+    'sur',
+    'avec',
+    'sans',
+    'sous',
+    'et',
+    'ou',
+    'ce',
+    'cet',
+    'cette',
+    'ces',
+    'd',
+    'l',
+    'qu',
+    'que',
+    'qui',
+    'par',
+    'finit',
+    'avec',
+  ];
+  const filteredWords = wordsInName.filter(
+    (w) =>
+      !stopWords.includes(w) &&
+      !FORBIDDEN_GENERIC_KEYWORDS.has(w) &&
+      !FORBIDDEN_GENERIC_KEYWORDS.has(cleanWordPlural(w)),
+  );
+
   const keywordsSet = new Set<string>(filteredWords);
-  
+
   // Add custom synonyms/replacements based on category words to enrich the accepted list
-  filteredWords.forEach(word => {
+  filteredWords.forEach((word) => {
     const wordMappings: { [key: string]: string[] } = {
-      "fruits": ["fruit", "baie", "baies", "manger", "rouges", "nourriture"],
-      "fruit": ["fruits", "baie", "baies", "manger"],
-      "capitales": ["capitale", "ville", "villes", "pays"],
-      "capitale": ["capitales", "ville", "villes", "pays"],
-      "europeennes": ["europe", "europeen", "pays"],
-      "sports": ["sport", "discipline", "disciplines", "physique"],
-      "sport": ["sports", "discipline", "disciplines"],
-      "fromages": ["fromage", "aop", "lait", "manger", "produit"],
-      "monuments": ["monument", "lieu", "lieux", "visite", "tourisme"],
-      "verbes": ["conjugaison", "grammaire"],
-      "instruments": ["instrument", "musique", "musicaux", "jouer", "son"],
-      "instrument": ["instruments", "musique", "musicaux", "jouer"],
-      "animaux": ["animal", "bete", "betes", "faune", "nature"],
-      "philosophes": ["philosophe", "philosophie", "penseurs", "penseur", "grece"],
-      "ustensiles": ["ustensile", "cuisine", "outils", "outil", "plat"],
-      "ingredients": ["ingredient", "recette", "plat", "cuisine"],
-      "transports": ["transport", "vehicule", "vehicules", "deplacement"],
-      "phenomenes": ["phenomene", "espace", "naturel", "evenement"],
-      "patisseries": ["patisserie", "gateau", "gateaux", "sucre", "dessert", "desserts"],
-      "glace": ["glaces", "sorbet", "parfums", "froid"],
-      "boissons": ["boisson", "boire", "liquide", "infusion", "the", "cafe"],
-      "herbes": ["herbe", "plante", "plantes", "aromatique"],
-      "epices": ["epice", "epicees", "gout", "cuisine"],
-      "salades": ["salade", "legume", "legumes", "feuilles"],
-      "pains": ["pain", "boulangerie", "miche"],
-      "cuisson": ["cuire", "cuisine", "cuisinier"],
-      "confiseries": ["confiserie", "bonbon", "bonbons", "sucre"],
-      "biscuits": ["biscuit", "gateau", "gateaux", "gouter"],
-      "champignons": ["champignon", "foret", "bolets"],
-      "monnaie": ["monnaies", "argent", "sous", "devise", "devises", "pieces", "piece"],
-      "peintre": ["peintre", "peinture", "art", "artiste"],
-      "peinture": ["peintre", "peintures", "art", "artiste"],
-      "films": ["film", "cinema", "ecran", "video"],
-      "cinema": ["films", "film", "ecran", "video", "salle"],
-      "spectacle": ["theatre", "scene", "representation"],
-      "scene": ["theatre", "scene", "plateau"],
-      "recompense": ["prix", "trophee", "trophees", "recompenses", "gagner"],
-      "jeux": ["loisir", "partie", "plateau"],
-      "cartes": ["carte", "cartes"],
-      "bagagerie": ["bagage", "bagages", "valise", "sac"],
-      "voyageur": ["voyage", "voyager", "vacances", "trajet"],
-      "voyage": ["voyager", "voyages", "trajet", "vacances"],
-      "figures": ["figure", "style", "poesie", "littéraire"],
-      "livre": ["livres", "lecture", "lire", "pages", "page"],
-      "planetes": ["planete", "planetes", "espace", "astronomie", "systeme", "solaire"],
-      "constellations": ["constellation", "constellations", "etoiles", "ciel"],
-      "etoiles": ["etoile", "etoiles", "ciel", "nuit"],
-      "organes": ["organe", "organes", "corps", "anatomie"],
-      "informatique": ["ordinateur", "code", "programmation", "technologie"],
-      "ingénierie": ["ingenieur", "technique", "science"],
-      "metaux": ["metal", "matiere", "or", "argent"],
-      "atome": ["atome", "atomes", "matiere", "particule", "physique"],
-      "arbres": ["arbre", "nature", "foret", "bois"],
-      "insectes": ["insecte", "insectes", "bete", "betes", "petite"],
-      "rapaces": ["oiseau", "oiseaux", "voler", "volant"],
-      "scientifiques": ["scientific", "science", "savants", "savant", "chercheurs", "chercheur"],
-      "musée": ["musee", "exposition", "galerie", "art"],
-      "musées": ["musee", "exposition", "galerie", "art"],
-      "langues": ["langue", "parler", "pays"],
-      "pays": ["nation", "nations", "etat", "etats", "monde"]
+      fruits: ['fruit', 'baie', 'baies', 'manger', 'rouges', 'nourriture'],
+      fruit: ['fruits', 'baie', 'baies', 'manger'],
+      capitales: ['capitale', 'ville', 'villes', 'pays'],
+      capitale: ['capitales', 'ville', 'villes', 'pays'],
+      europeennes: ['europe', 'europeen', 'pays'],
+      sports: ['sport', 'discipline', 'disciplines', 'physique'],
+      sport: ['sports', 'discipline', 'disciplines'],
+      fromages: ['fromage', 'aop', 'lait', 'manger', 'produit'],
+      monuments: ['monument', 'lieu', 'lieux', 'visite', 'tourisme'],
+      verbes: ['conjugaison', 'grammaire'],
+      instruments: ['instrument', 'musique', 'musicaux', 'jouer', 'son'],
+      instrument: ['instruments', 'musique', 'musicaux', 'jouer'],
+      animaux: ['animal', 'bete', 'betes', 'faune', 'nature'],
+      philosophes: ['philosophe', 'philosophie', 'penseurs', 'penseur', 'grece'],
+      ustensiles: ['ustensile', 'cuisine', 'outils', 'outil', 'plat'],
+      ingredients: ['ingredient', 'recette', 'plat', 'cuisine'],
+      transports: ['transport', 'vehicule', 'vehicules', 'deplacement'],
+      phenomenes: ['phenomene', 'espace', 'naturel', 'evenement'],
+      patisseries: ['patisserie', 'gateau', 'gateaux', 'sucre', 'dessert', 'desserts'],
+      glace: ['glaces', 'sorbet', 'parfums', 'froid'],
+      boissons: ['boisson', 'boire', 'liquide', 'infusion', 'the', 'cafe'],
+      herbes: ['herbe', 'plante', 'plantes', 'aromatique'],
+      epices: ['epice', 'epicees', 'gout', 'cuisine'],
+      salades: ['salade', 'legume', 'legumes', 'feuilles'],
+      pains: ['pain', 'boulangerie', 'miche'],
+      cuisson: ['cuire', 'cuisine', 'cuisinier'],
+      confiseries: ['confiserie', 'bonbon', 'bonbons', 'sucre'],
+      biscuits: ['biscuit', 'gateau', 'gateaux', 'gouter'],
+      champignons: ['champignon', 'foret', 'bolets'],
+      monnaie: ['monnaies', 'argent', 'sous', 'devise', 'devises', 'pieces', 'piece'],
+      peintre: ['peintre', 'peinture', 'art', 'artiste'],
+      peinture: ['peintre', 'peintures', 'art', 'artiste'],
+      films: ['film', 'cinema', 'ecran', 'video'],
+      cinema: ['films', 'film', 'ecran', 'video', 'salle'],
+      spectacle: ['theatre', 'scene', 'representation'],
+      scene: ['theatre', 'scene', 'plateau'],
+      recompense: ['prix', 'trophee', 'trophees', 'recompenses', 'gagner'],
+      jeux: ['loisir', 'partie', 'plateau'],
+      cartes: ['carte', 'cartes'],
+      bagagerie: ['bagage', 'bagages', 'valise', 'sac'],
+      voyageur: ['voyage', 'voyager', 'vacances', 'trajet'],
+      voyage: ['voyager', 'voyages', 'trajet', 'vacances'],
+      figures: ['figure', 'style', 'poesie', 'littéraire'],
+      livre: ['livres', 'lecture', 'lire', 'pages', 'page'],
+      planetes: ['planete', 'planetes', 'espace', 'astronomie', 'systeme', 'solaire'],
+      constellations: ['constellation', 'constellations', 'etoiles', 'ciel'],
+      etoiles: ['etoile', 'etoiles', 'ciel', 'nuit'],
+      organes: ['organe', 'organes', 'corps', 'anatomie'],
+      informatique: ['ordinateur', 'code', 'programmation', 'technologie'],
+      ingénierie: ['ingenieur', 'technique', 'science'],
+      metaux: ['metal', 'matiere', 'or', 'argent'],
+      atome: ['atome', 'atomes', 'matiere', 'particule', 'physique'],
+      arbres: ['arbre', 'nature', 'foret', 'bois'],
+      insectes: ['insecte', 'insectes', 'bete', 'betes', 'petite'],
+      rapaces: ['oiseau', 'oiseaux', 'voler', 'volant'],
+      scientifiques: ['scientific', 'science', 'savants', 'savant', 'chercheurs', 'chercheur'],
+      musée: ['musee', 'exposition', 'galerie', 'art'],
+      musées: ['musee', 'exposition', 'galerie', 'art'],
+      langues: ['langue', 'parler', 'pays'],
+      pays: ['nation', 'nations', 'etat', 'etats', 'monde'],
     };
-    
+
     if (wordMappings[word]) {
-      wordMappings[word].forEach(syn => {
-        if (!FORBIDDEN_GENERIC_KEYWORDS.has(syn) && !FORBIDDEN_GENERIC_KEYWORDS.has(cleanWordPlural(syn))) {
+      wordMappings[word].forEach((syn) => {
+        if (
+          !FORBIDDEN_GENERIC_KEYWORDS.has(syn) &&
+          !FORBIDDEN_GENERIC_KEYWORDS.has(cleanWordPlural(syn))
+        ) {
           keywordsSet.add(syn);
         }
       });
@@ -163,86 +252,159 @@ const getKeywordsForCategory = (categoryName: string): string[] => {
   });
 
   // Category-specific handcrafted precise keywords for categories that contain generic terms
-  if (normalizedName.includes("fruits rouges")) {
-    ["fruits", "rouges", "baies", "baie", "framboise", "cerise", "fraise"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('fruits rouges')) {
+    ['fruits', 'rouges', 'baies', 'baie', 'framboise', 'cerise', 'fraise'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("capitales europeennes") || normalizedName.includes("capitales d europe")) {
-    ["capitales", "europe", "europeennes", "villes", "pays", "europeen"].forEach(k => keywordsSet.add(k));
+  if (
+    normalizedName.includes('capitales europeennes') ||
+    normalizedName.includes('capitales d europe')
+  ) {
+    ['capitales', 'europe', 'europeennes', 'villes', 'pays', 'europeen'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("instruments de musique") || normalizedName.includes("instruments a cordes") || normalizedName.includes("instruments de cuisine")) {
-    ["instruments", "musique", "musicaux", "jouer", "instrument", "cordes"].forEach(k => keywordsSet.add(k));
+  if (
+    normalizedName.includes('instruments de musique') ||
+    normalizedName.includes('instruments a cordes') ||
+    normalizedName.includes('instruments de cuisine')
+  ) {
+    ['instruments', 'musique', 'musicaux', 'jouer', 'instrument', 'cordes'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("sports d hiver")) {
-    ["sports", "hiver", "neige", "glisse", "ski", "montagne"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('sports d hiver')) {
+    ['sports', 'hiver', 'neige', 'glisse', 'ski', 'montagne'].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("verbes du 1er groupe")) {
-    ["er", "conjugaison", "premier", "temps", "conjuguer", "grammaire"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('verbes du 1er groupe')) {
+    ['er', 'conjugaison', 'premier', 'temps', 'conjuguer', 'grammaire'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("choses que l on plie") || normalizedName.includes("choses que l'on plie")) {
-    ["plier", "pliage", "plie", "pliables", "pliante", "pliant"].forEach(k => keywordsSet.add(k));
+  if (
+    normalizedName.includes('choses que l on plie') ||
+    normalizedName.includes("choses que l'on plie")
+  ) {
+    ['plier', 'pliage', 'plie', 'pliables', 'pliante', 'pliant'].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("mots finissant par") || normalizedName.includes("finissant par eau")) {
-    ["eau", "terminent", "finissent", "suffixe", "lettres"].forEach(k => keywordsSet.add(k));
+  if (
+    normalizedName.includes('mots finissant par') ||
+    normalizedName.includes('finissant par eau')
+  ) {
+    ['eau', 'terminent', 'finissent', 'suffixe', 'lettres'].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("double consonne")) {
-    ["double", "consonne", "consonnes", "identiques", "doubles", "lettre", "redoublement"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('double consonne')) {
+    ['double', 'consonne', 'consonnes', 'identiques', 'doubles', 'lettre', 'redoublement'].forEach(
+      (k) => keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("elements de l ocean") || normalizedName.includes("ocean")) {
-    ["mer", "marin", "marine", "aquatique", "plages", "eau", "fonds"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('elements de l ocean') || normalizedName.includes('ocean')) {
+    ['mer', 'marin', 'marine', 'aquatique', 'plages', 'eau', 'fonds'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("faits d or") || normalizedName.includes("faits d'or")) {
-    ["or", "metal", "bijou", "bijoux", "precieux", "doré", "dorés", "dorée"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('faits d or') || normalizedName.includes("faits d'or")) {
+    ['or', 'metal', 'bijou', 'bijoux', 'precieux', 'doré', 'dorés', 'dorée'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("dispose") && normalizedName.includes("scene")) {
-    ["theatre", "scene", "plateau", "decor", "decors", "representation", "accessoire", "accessoires"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('dispose') && normalizedName.includes('scene')) {
+    [
+      'theatre',
+      'scene',
+      'plateau',
+      'decor',
+      'decors',
+      'representation',
+      'accessoire',
+      'accessoires',
+    ].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("bagagerie")) {
-    ["voyage", "voyager", "bagage", "bagages", "valise", "valises", "sac", "sacs", "vacances"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('bagagerie')) {
+    [
+      'voyage',
+      'voyager',
+      'bagage',
+      'bagages',
+      'valise',
+      'valises',
+      'sac',
+      'sacs',
+      'vacances',
+    ].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("poemes classiques") || normalizedName.includes("forme de poeme")) {
-    ["poeme", "poemes", "poésie", "poesie", "vers", "strophe", "strophes", "rimes", "rime"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('poemes classiques') || normalizedName.includes('forme de poeme')) {
+    ['poeme', 'poemes', 'poésie', 'poesie', 'vers', 'strophe', 'strophes', 'rimes', 'rime'].forEach(
+      (k) => keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("rimant") && normalizedName.includes("ette")) {
-    ["rime", "rimes", "ette", "sonorite", "son"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('rimant') && normalizedName.includes('ette')) {
+    ['rime', 'rimes', 'ette', 'sonorite', 'son'].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("verlan")) {
-    ["verlan", "argot", "metaphore", "familier", "inverse", "envers", "argotique"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('verlan')) {
+    ['verlan', 'argot', 'metaphore', 'familier', 'inverse', 'envers', 'argotique'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("embarcations de glisse")) {
-    ["bateau", "bateaux", "glisse", "eau", "mer", "surf", "navigation", "marine"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('embarcations de glisse')) {
+    ['bateau', 'bateaux', 'glisse', 'eau', 'mer', 'surf', 'navigation', 'marine'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("drapeau francais") || normalizedName.includes("drapeau français")) {
-    ["drapeau", "france", "francais", "bleu", "blanc", "rouge", "patrie", "tricolore"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('drapeau francais') || normalizedName.includes('drapeau français')) {
+    ['drapeau', 'france', 'francais', 'bleu', 'blanc', 'rouge', 'patrie', 'tricolore'].forEach(
+      (k) => keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("fermeture eclair") || normalizedName.includes("fermeture éclair")) {
-    ["fermeture", "eclair", "zip", "zippé", "vetement", "sac", "poche"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('fermeture eclair') || normalizedName.includes('fermeture éclair')) {
+    ['fermeture', 'eclair', 'zip', 'zippé', 'vetement', 'sac', 'poche'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("palindrome")) {
-    ["palindrome", "palindromes", "sens", "lisent", "envers", "retour", "symetrique", "symetrie"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('palindrome')) {
+    [
+      'palindrome',
+      'palindromes',
+      'sens',
+      'lisent',
+      'envers',
+      'retour',
+      'symetrique',
+      'symetrie',
+    ].forEach((k) => keywordsSet.add(k));
   }
-  if (normalizedName.includes("arabe") || normalizedName.includes("empruntes")) {
-    ["arabe", "arabes", "emprunt", "emprunte", "oriental", "orientaux", "arabique"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('arabe') || normalizedName.includes('empruntes')) {
+    ['arabe', 'arabes', 'emprunt', 'emprunte', 'oriental', 'orientaux', 'arabique'].forEach((k) =>
+      keywordsSet.add(k),
+    );
   }
-  if (normalizedName.includes("seule voyelle")) {
-    ["voyelle", "voyelles", "lettre", "unique", "monovoyelle"].forEach(k => keywordsSet.add(k));
+  if (normalizedName.includes('seule voyelle')) {
+    ['voyelle', 'voyelles', 'lettre', 'unique', 'monovoyelle'].forEach((k) => keywordsSet.add(k));
   }
-  
+
   return Array.from(keywordsSet)
-    .map(k => normalizeText(k))
-    .filter(k => k.length > 1 && !stopWords.includes(k) && !FORBIDDEN_GENERIC_KEYWORDS.has(k) && !FORBIDDEN_GENERIC_KEYWORDS.has(cleanWordPlural(k)));
+    .map((k) => normalizeText(k))
+    .filter(
+      (k) =>
+        k.length > 1 &&
+        !stopWords.includes(k) &&
+        !FORBIDDEN_GENERIC_KEYWORDS.has(k) &&
+        !FORBIDDEN_GENERIC_KEYWORDS.has(cleanWordPlural(k)),
+    );
 };
 
 const cleanWordPlural = (w: string): string => {
-  if (w === "pays") return w;
+  if (w === 'pays') return w;
   if (w.length > 3) {
-    if (w.endsWith("s") && !w.endsWith("ss") && !w.endsWith("is")) {
+    if (w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('is')) {
       return w.slice(0, -1);
     }
-    if (w.endsWith("x") && !w.endsWith("ux")) {
+    if (w.endsWith('x') && !w.endsWith('ux')) {
       return w.slice(0, -1);
     }
-    if (w.endsWith("aux")) {
-      return w.slice(0, -3) + "al";
+    if (w.endsWith('aux')) {
+      return w.slice(0, -3) + 'al';
     }
   }
   return w;
@@ -251,25 +413,57 @@ const cleanWordPlural = (w: string): string => {
 const validateChallengeAnswer = (playerAnswer: string, categoryName: string): boolean => {
   const normAnswer = normalizeText(playerAnswer);
   if (!normAnswer) return false;
-  
-  const stopWords = ["de", "du", "des", "le", "la", "les", "un", "une", "en", "par", "pour", "dans", "sur", "avec", "sans", "sous", "et", "ou", "ce", "cet", "cette", "ces", "d", "l", "qu", "que", "qui", "par", "finit", "avec"];
-  const answerWords = normAnswer.split(" ")
-    .map(w => cleanWordPlural(w))
-    .filter(w => w.length > 1 && !stopWords.includes(w) && !FORBIDDEN_GENERIC_KEYWORDS.has(w));
-    
+
+  const stopWords = [
+    'de',
+    'du',
+    'des',
+    'le',
+    'la',
+    'les',
+    'un',
+    'une',
+    'en',
+    'par',
+    'pour',
+    'dans',
+    'sur',
+    'avec',
+    'sans',
+    'sous',
+    'et',
+    'ou',
+    'ce',
+    'cet',
+    'cette',
+    'ces',
+    'd',
+    'l',
+    'qu',
+    'que',
+    'qui',
+    'par',
+    'finit',
+    'avec',
+  ];
+  const answerWords = normAnswer
+    .split(' ')
+    .map((w) => cleanWordPlural(w))
+    .filter((w) => w.length > 1 && !stopWords.includes(w) && !FORBIDDEN_GENERIC_KEYWORDS.has(w));
+
   if (answerWords.length === 0) {
     // Player entered only generic or stop words
     return false;
   }
-  
+
   const keywords = getKeywordsForCategory(categoryName);
-  
-  return keywords.some(kw => {
+
+  return keywords.some((kw) => {
     const cleanKw = cleanWordPlural(kw);
     // Be careful with short keywords like "or" (gold) to prevent matching "ordinateur"
     const requiresExact = cleanKw.length <= 3;
-    
-    return answerWords.some(aw => {
+
+    return answerWords.some((aw) => {
       const cleanAw = cleanWordPlural(aw);
       if (requiresExact) {
         return cleanAw === cleanKw;
@@ -335,12 +529,11 @@ export default function App() {
     currentChapterId: null,
     currentChapterCompletedLevels: [],
     currentChapterStars: {},
-    selectedSkin: 'classic'
+    selectedSkin: 'classic',
   });
 
   const [showProfile, setShowProfile] = useState<boolean>(false);
 
-  const [showCampaignMap, setShowCampaignMap] = useState<boolean>(true);
   const [isVipActive, setIsVipActive] = useState<boolean>(() => {
     return localStorage.getItem('connexions_vip_active') === 'true';
   });
@@ -368,7 +561,7 @@ export default function App() {
     const lostTime = new Date(profile.lastHeartLostAt).getTime();
     const elapsedSecs = (now - lostTime) / 1000;
     const remainingSecs = Math.max(0, 1800 - (elapsedSecs % 1800));
-    
+
     const minutes = Math.floor(remainingSecs / 60);
     const seconds = Math.floor(remainingSecs % 60);
     return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
@@ -380,18 +573,19 @@ export default function App() {
       const lostTime = new Date(profile.lastHeartLostAt).getTime();
       const elapsedSecs = (now - lostTime) / 1000;
       const heartsToRegen = Math.floor(elapsedSecs / 1800);
-      
+
       if (heartsToRegen > 0) {
-        updateProfileAndSave(prev => {
+        updateProfileAndSave((prev) => {
           const nextHearts = Math.min(3, (prev.globalHearts ?? 3) + heartsToRegen);
-          const nextTime = nextHearts === 3 
-            ? null 
-            : new Date(lostTime + heartsToRegen * 1800 * 1000).toISOString();
-          
+          const nextTime =
+            nextHearts === 3
+              ? null
+              : new Date(lostTime + heartsToRegen * 1800 * 1000).toISOString();
+
           return {
             ...prev,
             globalHearts: nextHearts,
-            lastHeartLostAt: nextTime
+            lastHeartLostAt: nextTime,
           };
         });
       }
@@ -400,15 +594,15 @@ export default function App() {
 
   // Unified save helper for profile progress
   const updateProfileAndSave = async (updater: (prev: typeof profile) => typeof profile) => {
-    setProfile(prev => {
+    setProfile((prev) => {
       const next = updater(prev);
       if (auth.currentUser) {
         // Enregistrer dans Firestore
         setDoc(doc(db, 'users', auth.currentUser.uid), {
           ...next,
           userId: auth.currentUser.uid,
-          updatedAt: new Date().toISOString()
-        }).catch(err => {
+          updatedAt: new Date().toISOString(),
+        }).catch((err) => {
           handleFirestoreError(err, OperationType.WRITE, `users/${auth.currentUser.uid}`);
         });
       } else {
@@ -425,19 +619,19 @@ export default function App() {
       setAuthLoading(true);
       if (user) {
         setCurrentUser(user);
-        
+
         // Charger le profil depuis Firestore
         let loadedProfile: any = null;
         try {
           const userDocRef = doc(db, 'users', user.uid);
           const userDocSnap = await getDoc(userDocRef);
-          
+
           if (userDocSnap.exists()) {
             loadedProfile = userDocSnap.data();
           } else {
             // Création d'un profil initial
             let initialName = user.displayName || user.email?.split('@')[0] || 'Joueur Anonyme';
-            
+
             // On vérifie s'il y a des progrès faits en invité (sessionStorage) à sauvegarder !
             const guestSaved = sessionStorage.getItem('connexions_guest_profile');
             let initialCompletedIds: number[] = [];
@@ -454,7 +648,13 @@ export default function App() {
                 const parsed = JSON.parse(guestSaved);
                 initialCompletedIds = parsed.completedIds || [];
                 initialPerfectGrids = parsed.perfectGrids || [];
-                attemptsDistribution = parsed.attemptsDistribution || { 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
+                attemptsDistribution = parsed.attemptsDistribution || {
+                  4: 0,
+                  5: 0,
+                  6: 0,
+                  7: 0,
+                  8: 0,
+                };
                 dailyStreak = parsed.dailyStreak || 0;
                 lastPlayedDate = parsed.lastPlayedDate || '';
                 totalGamesPlayed = parsed.totalGamesPlayed || 0;
@@ -463,7 +663,9 @@ export default function App() {
                 if (parsed.name && parsed.name !== 'Écrivain Invité') {
                   initialName = parsed.name;
                 }
-              } catch (e) {}
+              } catch {
+                /* ignore malformed JSON, fall back to defaults */
+              }
             } else {
               // Si aucun progrès d'invité, récupérer les anciennes données de localStorage (rétrocompatibilité)
               const legacySaved = localStorage.getItem('connexions_player_profile_v2');
@@ -472,14 +674,22 @@ export default function App() {
                   const parsed = JSON.parse(legacySaved);
                   initialCompletedIds = parsed.completedIds || [];
                   initialPerfectGrids = parsed.perfectGrids || [];
-                  attemptsDistribution = parsed.attemptsDistribution || { 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
+                  attemptsDistribution = parsed.attemptsDistribution || {
+                    4: 0,
+                    5: 0,
+                    6: 0,
+                    7: 0,
+                    8: 0,
+                  };
                   dailyStreak = parsed.dailyStreak || 0;
                   lastPlayedDate = parsed.lastPlayedDate || '';
                   totalGamesPlayed = parsed.totalGamesPlayed || 0;
                   wins = parsed.wins || 0;
                   avatar = parsed.avatar || '🥖';
                   initialName = parsed.name || initialName;
-                } catch (e) {}
+                } catch {
+                  /* ignore malformed JSON, fall back to defaults */
+                }
               }
             }
 
@@ -494,15 +704,15 @@ export default function App() {
               totalGamesPlayed: totalGamesPlayed,
               wins: wins,
               attemptsDistribution: attemptsDistribution,
-              updatedAt: new Date().toISOString()
+              updatedAt: new Date().toISOString(),
             };
 
             await setDoc(userDocRef, loadedProfile);
           }
         } catch (err) {
-          console.error("Erreur de chargement du profil Firestore:", err);
+          console.error('Erreur de chargement du profil Firestore:', err);
         }
-        
+
         if (loadedProfile) {
           setProfile({
             name: loadedProfile.name || 'Joueur Anonyme',
@@ -513,14 +723,20 @@ export default function App() {
             lastPlayedDate: loadedProfile.lastPlayedDate || '',
             totalGamesPlayed: loadedProfile.totalGamesPlayed || 0,
             wins: loadedProfile.wins || 0,
-            attemptsDistribution: loadedProfile.attemptsDistribution || { 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 },
+            attemptsDistribution: loadedProfile.attemptsDistribution || {
+              4: 0,
+              5: 0,
+              6: 0,
+              7: 0,
+              8: 0,
+            },
             globalHearts: 3,
             lastHeartLostAt: loadedProfile.lastHeartLostAt || null,
             validatedStars: loadedProfile.validatedStars || {},
             currentChapterId: loadedProfile.currentChapterId || null,
             currentChapterCompletedLevels: loadedProfile.currentChapterCompletedLevels || [],
             currentChapterStars: loadedProfile.currentChapterStars || {},
-            selectedSkin: loadedProfile.selectedSkin || 'classic'
+            selectedSkin: loadedProfile.selectedSkin || 'classic',
           });
         }
       } else {
@@ -546,9 +762,9 @@ export default function App() {
               currentChapterId: parsed.currentChapterId || null,
               currentChapterCompletedLevels: parsed.currentChapterCompletedLevels || [],
               currentChapterStars: parsed.currentChapterStars || {},
-              selectedSkin: parsed.selectedSkin || 'classic'
+              selectedSkin: parsed.selectedSkin || 'classic',
             });
-          } catch (e) {
+          } catch {
             initDefaultGuest();
           }
         } else {
@@ -578,7 +794,7 @@ export default function App() {
       currentChapterId: null,
       currentChapterCompletedLevels: [],
       currentChapterStars: {},
-      selectedSkin: 'classic'
+      selectedSkin: 'classic',
     };
     setProfile(defaultProfile);
     sessionStorage.setItem('connexions_guest_profile', JSON.stringify(defaultProfile));
@@ -593,7 +809,7 @@ export default function App() {
     const password = authPassword;
 
     if (!email || !password) {
-      setAuthError("Veuillez remplir tous les champs.");
+      setAuthError('Veuillez remplir tous les champs.');
       setAuthFormLoading(false);
       return;
     }
@@ -608,24 +824,24 @@ export default function App() {
         }
 
         if (password.length < 6) {
-          setAuthError("Le mot de passe doit comporter au moins 6 caractères.");
+          setAuthError('Le mot de passe doit comporter au moins 6 caractères.');
           setAuthFormLoading(false);
           return;
         }
 
         if (password !== authConfirmPassword) {
-          setAuthError("Les mots de passe ne correspondent pas.");
+          setAuthError('Les mots de passe ne correspondent pas.');
           setAuthFormLoading(false);
           return;
         }
 
         // Create Firebase credential
         const cred = await createUserWithEmailAndPassword(auth, email, password);
-        
+
         // Update auth displayName
         if (cred.user) {
           await firebaseUpdateProfile(cred.user, { displayName });
-          
+
           // Let's create user document in Firestore on the spot, merging currently made guest progress!
           const guestSaved = sessionStorage.getItem('connexions_guest_profile');
           let initialCompletedIds: number[] = [];
@@ -642,13 +858,21 @@ export default function App() {
               const parsed = JSON.parse(guestSaved);
               initialCompletedIds = parsed.completedIds || [];
               initialPerfectGrids = parsed.perfectGrids || [];
-              attemptsDistribution = parsed.attemptsDistribution || { 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
+              attemptsDistribution = parsed.attemptsDistribution || {
+                4: 0,
+                5: 0,
+                6: 0,
+                7: 0,
+                8: 0,
+              };
               dailyStreak = parsed.dailyStreak || 0;
               lastPlayedDate = parsed.lastPlayedDate || '';
               totalGamesPlayed = parsed.totalGamesPlayed || 0;
               wins = parsed.wins || 0;
               avatar = parsed.avatar || '🥐';
-            } catch (err) {}
+            } catch {
+              /* ignore malformed JSON, fall back to defaults */
+            }
           }
 
           const newUserProfile = {
@@ -662,11 +886,11 @@ export default function App() {
             totalGamesPlayed: totalGamesPlayed,
             wins: wins,
             attemptsDistribution: attemptsDistribution,
-            updatedAt: new Date().toISOString()
+            updatedAt: new Date().toISOString(),
           };
 
           await setDoc(doc(db, 'users', cred.user.uid), newUserProfile);
-          
+
           setProfile({
             name: displayName,
             avatar,
@@ -676,15 +900,21 @@ export default function App() {
             lastPlayedDate,
             totalGamesPlayed,
             wins,
-            attemptsDistribution
+            attemptsDistribution,
           });
         }
 
-        setStatusMessage({ text: `Compte créé avec succès ! Bienvenue ${displayName}.`, type: 'info' });
+        setStatusMessage({
+          text: `Compte créé avec succès ! Bienvenue ${displayName}.`,
+          type: 'info',
+        });
       } else {
         // Login flow
         await signInWithEmailAndPassword(auth, email, password);
-        setStatusMessage({ text: 'Connexion réussie ! Vos données ont été chargées.', type: 'info' });
+        setStatusMessage({
+          text: 'Connexion réussie ! Vos données ont été chargées.',
+          type: 'info',
+        });
       }
 
       // Close modal and clean fields
@@ -694,18 +924,23 @@ export default function App() {
       setAuthConfirmPassword('');
       setAuthDisplayName('');
     } catch (err: any) {
-      console.error("Auth process error:", err);
+      console.error('Auth process error:', err);
       let msg = "Une erreur est survenue lors de l'authentification.";
       if (err.code === 'auth/email-already-in-use') {
-        msg = "Cette adresse courriel est déjà associée à un compte permanent.";
+        msg = 'Cette adresse courriel est déjà associée à un compte permanent.';
       } else if (err.code === 'auth/weak-password') {
-        msg = "Le mot de passe choisi est trop faible (minimum 6 caractères).";
+        msg = 'Le mot de passe choisi est trop faible (minimum 6 caractères).';
       } else if (err.code === 'auth/invalid-email') {
         msg = "L'adresse courriel saisie n'est pas valide.";
-      } else if (err.code === 'auth/invalid-credential' || err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
-        msg = "Adresse courriel ou mot de passe incorrect.";
+      } else if (
+        err.code === 'auth/invalid-credential' ||
+        err.code === 'auth/user-not-found' ||
+        err.code === 'auth/wrong-password'
+      ) {
+        msg = 'Adresse courriel ou mot de passe incorrect.';
       } else if (err.code === 'auth/operation-not-allowed') {
-        msg = "La connexion par e-mail/mot de passe n'est pas activée. Pour l'activer, allez dans la Console Firebase > Authentication > Sign-in method et activez l'E-mail/Mot de passe. Sinon, utilisez la connexion Google ci-dessous !";
+        msg =
+          "La connexion par e-mail/mot de passe n'est pas activée. Pour l'activer, allez dans la Console Firebase > Authentication > Sign-in method et activez l'E-mail/Mot de passe. Sinon, utilisez la connexion Google ci-dessous !";
       }
       setAuthError(msg);
     } finally {
@@ -721,18 +956,22 @@ export default function App() {
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(auth, provider);
       if (cred.user) {
-        setStatusMessage({ text: 'Connexion Google réussie ! Vos données ont été chargées.', type: 'info' });
+        setStatusMessage({
+          text: 'Connexion Google réussie ! Vos données ont été chargées.',
+          type: 'info',
+        });
         setShowAuthModal(false);
       }
     } catch (err: any) {
-      console.error("Google auth error:", err);
+      console.error('Google auth error:', err);
       let msg = "Une erreur est survenue lors de l'authentification Google.";
       if (err.code === 'auth/popup-blocked') {
-        msg = "La fenêtre pop-up de connexion a été bloquée par votre navigateur.";
+        msg = 'La fenêtre pop-up de connexion a été bloquée par votre navigateur.';
       } else if (err.code === 'auth/cancelled-popup-request') {
         msg = "L'authentification a été annulée.";
       } else if (err.code === 'auth/operation-not-allowed') {
-        msg = "La connexion par Google n'est pas activée. Pour l'activer, allez dans la Console Firebase > Authentication > Sign-in method et activez Google.";
+        msg =
+          "La connexion par Google n'est pas activée. Pour l'activer, allez dans la Console Firebase > Authentication > Sign-in method et activez Google.";
       }
       setAuthError(msg);
     } finally {
@@ -741,21 +980,22 @@ export default function App() {
   };
 
   const setPlayerName = (name: string) => {
-    updateProfileAndSave(prev => ({ ...prev, name }));
+    updateProfileAndSave((prev) => ({ ...prev, name }));
   };
 
   const setCompletedLevels = (completed: number[] | ((prev: number[]) => number[])) => {
-    updateProfileAndSave(prev => {
-      const completedIds = typeof completed === 'function' ? completed(prev.completedIds) : completed;
+    updateProfileAndSave((prev) => {
+      const completedIds =
+        typeof completed === 'function' ? completed(prev.completedIds) : completed;
       return { ...prev, completedIds };
     });
   };
 
   const updateProfileOnGameFinished = (won: boolean, isPerfect: boolean, guessesCount: number) => {
-    updateProfileAndSave(prev => {
-      let completedIds = [...prev.completedIds];
-      let perfectGrids = [...prev.perfectGrids];
-      let validatedStars = { ...(prev.validatedStars || {}) };
+    updateProfileAndSave((prev) => {
+      const completedIds = [...prev.completedIds];
+      const perfectGrids = [...prev.perfectGrids];
+      const validatedStars = { ...(prev.validatedStars || {}) };
       let globalHearts = prev.globalHearts ?? 3;
       let lastHeartLostAt = prev.lastHeartLostAt || null;
       let currentChapterId = prev.currentChapterId || null;
@@ -766,7 +1006,7 @@ export default function App() {
         if (gameMode === 'campaign') {
           const chId = puzzle.chapterId;
           currentChapterId = chId;
-          
+
           // Calculate stars based on remaining lives
           let earnedStars = 1;
           if (lives === 4) earnedStars = 3;
@@ -777,28 +1017,33 @@ export default function App() {
             validatedStars[puzzle.id] = Math.max(validatedStars[puzzle.id] || 0, earnedStars);
           } else {
             // Normal progress inside campaign
-            currentChapterStars[puzzle.id] = Math.max(currentChapterStars[puzzle.id] || 0, earnedStars);
+            currentChapterStars[puzzle.id] = Math.max(
+              currentChapterStars[puzzle.id] || 0,
+              earnedStars,
+            );
             if (!currentChapterCompletedLevels.includes(puzzle.id)) {
               currentChapterCompletedLevels.push(puzzle.id);
             }
 
             // Check if Chapter is fully complete (all 5 levels belong to this chapter)
-            const chPuzzles = PUZZLES.filter(p => p.chapterId === chId);
-            const isChapterComplete = chPuzzles.every(p => p.id === puzzle.id || currentChapterCompletedLevels.includes(p.id));
+            const chPuzzles = PUZZLES.filter((p) => p.chapterId === chId);
+            const isChapterComplete = chPuzzles.every(
+              (p) => p.id === puzzle.id || currentChapterCompletedLevels.includes(p.id),
+            );
 
             if (isChapterComplete) {
               // Validate chapter stars and completed ids permanently
-              currentChapterCompletedLevels.forEach(id => {
+              currentChapterCompletedLevels.forEach((id) => {
                 if (!completedIds.includes(id)) {
                   completedIds.push(id);
                 }
                 validatedStars[id] = currentChapterStars[id] || 1;
-               });
+              });
               // Clear current chapter progress from buffer
               currentChapterId = null;
               currentChapterCompletedLevels = [];
               currentChapterStars = {};
-              
+
               // Trigger Chapter Completion Overlay after a small timeout
               setTimeout(() => {
                 setChapterFinishedSuccess(chId);
@@ -866,7 +1111,7 @@ export default function App() {
         validatedStars,
         currentChapterId,
         currentChapterCompletedLevels,
-        currentChapterStars
+        currentChapterStars,
       };
     });
   };
@@ -875,17 +1120,19 @@ export default function App() {
 
   // --- Helpers for Progression System ---
   const isLevelCompleted = (puzzleId: number) => {
-    return profile.completedIds.includes(puzzleId) || 
-      (profile.currentChapterId !== null && 
-       (profile.currentChapterCompletedLevels || []).includes(puzzleId));
+    return (
+      profile.completedIds.includes(puzzleId) ||
+      (profile.currentChapterId !== null &&
+        (profile.currentChapterCompletedLevels || []).includes(puzzleId))
+    );
   };
 
   const getCellThemeStyles = (isSelectedCell: boolean, isShakingCell: boolean) => {
     const skin = profile.selectedSkin || 'classic';
-    let base = '';
-    
+    let base: string;
+
     if (skin === 'midnight') {
-      base = isSelectedCell 
+      base = isSelectedCell
         ? 'bg-[#EAEA10] text-[#1E1E24] border-transparent scale-95 shadow-sm font-bold'
         : 'bg-[#2E2E38] text-neutral-100 border-[#3E3E4C] hover:bg-[#3E3E4C] active:scale-95 shadow-xs shadow-black/20';
     } else if (skin === 'cafe') {
@@ -910,7 +1157,7 @@ export default function App() {
     if (isShakingCell) {
       base = 'animate-shake border-rose-500 bg-rose-50 text-rose-900 shadow-none';
     }
-    
+
     return base;
   };
 
@@ -919,14 +1166,14 @@ export default function App() {
     const levelSaved = localStorage.getItem('connexions_selected_level');
     if (levelSaved) {
       const parsed = parseInt(levelSaved, 10);
-      const exists = PUZZLES.some(p => p.id === parsed);
-      if (exists) return PUZZLES.findIndex(p => p.id === parsed);
+      const exists = PUZZLES.some((p) => p.id === parsed);
+      if (exists) return PUZZLES.findIndex((p) => p.id === parsed);
     }
     const saved = localStorage.getItem('connexions_active_id');
     if (saved) {
       const parsed = parseInt(saved, 10);
-      const exists = PUZZLES.some(p => p.id === parsed);
-      if (exists) return PUZZLES.findIndex(p => p.id === parsed);
+      const exists = PUZZLES.some((p) => p.id === parsed);
+      if (exists) return PUZZLES.findIndex((p) => p.id === parsed);
     }
     return 0;
   });
@@ -950,24 +1197,29 @@ export default function App() {
   const dayHash = today.getDate() + (today.getMonth() + 1) * 31 + today.getFullYear();
   // Select daily puzzle deterministically
   const dailyPuzzleId = (dayHash % 25) + 1; // 1 to 25
-  const dailyPuzzle = PUZZLES.find(p => p.id === dailyPuzzleId) || PUZZLES[0];
+  const dailyPuzzle = PUZZLES.find((p) => p.id === dailyPuzzleId) || PUZZLES[0];
 
   // Current active puzzle object
   const puzzle = gameMode === 'campaign' ? campaignPuzzle : dailyPuzzle;
 
   // --- Campaign Calculations for Majestic Dashboard ---
-  const currentTotalStars = (Object.values(profile.validatedStars || {}) as number[]).reduce((acc: number, val: number) => acc + (val || 0), 0) +
-    (Object.values(profile.currentChapterStars || {}) as number[]).reduce((acc: number, val: number) => acc + (val || 0), 0);
-  const totalStars = currentTotalStars;
+  const currentTotalStars =
+    (Object.values(profile.validatedStars || {}) as number[]).reduce(
+      (acc: number, val: number) => acc + (val || 0),
+      0,
+    ) +
+    (Object.values(profile.currentChapterStars || {}) as number[]).reduce(
+      (acc: number, val: number) => acc + (val || 0),
+      0,
+    );
 
-  const completedChapters = CHAPTERS.filter(ch => {
-    const chPuzzles = PUZZLES.filter(p => p.chapterId === ch.id);
-    return chPuzzles.length > 0 && chPuzzles.every(p => profile.completedIds.includes(p.id));
+  const completedChapters = CHAPTERS.filter((ch) => {
+    const chPuzzles = PUZZLES.filter((p) => p.chapterId === ch.id);
+    return chPuzzles.length > 0 && chPuzzles.every((p) => profile.completedIds.includes(p.id));
   }).length;
 
-  const percentComplete = PUZZLES.length > 0
-    ? Math.round((profile.completedIds.length / PUZZLES.length) * 100)
-    : 0;
+  const percentComplete =
+    PUZZLES.length > 0 ? Math.round((profile.completedIds.length / PUZZLES.length) * 100) : 0;
 
   const [chapterFinishedSuccess, setChapterFinishedSuccess] = useState<number | null>(null);
 
@@ -977,7 +1229,10 @@ export default function App() {
   const [solvedCats, setSolvedCats] = useState<number[]>([]);
   const [lives, setLives] = useState<number>(4);
   const [guesses, setGuesses] = useState<string[][]>([]);
-  const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'info' | 'success' | 'error' | 'warning' | null }>({ text: '', type: null });
+  const [statusMessage, setStatusMessage] = useState<{
+    text: string;
+    type: 'info' | 'success' | 'error' | 'warning' | null;
+  }>({ text: '', type: null });
   const [gameEnded, setGameEnded] = useState<boolean>(false);
   const [resultStatus, setResultStatus] = useState<'won' | 'lost' | null>(null);
 
@@ -985,7 +1240,7 @@ export default function App() {
   const [timerSeconds, setTimerSeconds] = useState<number>(0);
   const [timerRunning, setTimerRunning] = useState<boolean>(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  
+
   // --- Daily Challenge Start Overlay & Countdown ---
   const [dailyStarted, setDailyStarted] = useState<boolean>(false);
   const [dailyCountdown, setDailyCountdown] = useState<number | null>(null);
@@ -1014,8 +1269,6 @@ export default function App() {
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const schedulerIntervalRef = useRef<any>(null);
-  const currentMusicChordRef = useRef<number>(0);
-  const arpeggioStepRef = useRef<number>(0);
 
   // Live score board for the Daily Challenge
   interface LeaderboardEntry {
@@ -1035,38 +1288,40 @@ export default function App() {
       const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      
+
       osc.type = type;
       osc.frequency.setValueAtTime(freq, ctx.currentTime);
-      
+
       gain.gain.setValueAtTime(vol, ctx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
-      
+
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + duration);
-    } catch (e) {}
+    } catch {
+      /* ignore Web Audio unsupported / blocked errors */
+    }
   };
 
   const playSuccessSfx = () => {
     if (!soundEffectsEnabled) return;
     setTimeout(() => playSfx(261.63, 'triangle', 0.15, 0.1), 0); // C4
     setTimeout(() => playSfx(329.63, 'triangle', 0.15, 0.1), 100); // E4
-    setTimeout(() => playSfx(392.00, 'triangle', 0.15, 0.1), 200); // G4
+    setTimeout(() => playSfx(392.0, 'triangle', 0.15, 0.1), 200); // G4
     setTimeout(() => playSfx(523.25, 'triangle', 0.35, 0.12), 300); // C5
   };
 
   const playFailureSfx = () => {
-     if (!soundEffectsEnabled) return;
-     setTimeout(() => playSfx(170, 'sawtooth', 0.25, 0.08), 0);
-     setTimeout(() => playSfx(120, 'sawtooth', 0.35, 0.1), 150);
+    if (!soundEffectsEnabled) return;
+    setTimeout(() => playSfx(170, 'sawtooth', 0.25, 0.08), 0);
+    setTimeout(() => playSfx(120, 'sawtooth', 0.35, 0.1), 150);
   };
 
   const playOneAwaySfx = () => {
-     if (!soundEffectsEnabled) return;
-     setTimeout(() => playSfx(349.23, 'sine', 0.12, 0.08), 0); // F4
-     setTimeout(() => playSfx(293.66, 'sine', 0.2, 0.1), 100);  // D4
+    if (!soundEffectsEnabled) return;
+    setTimeout(() => playSfx(349.23, 'sine', 0.12, 0.08), 0); // F4
+    setTimeout(() => playSfx(293.66, 'sine', 0.2, 0.1), 100); // D4
   };
 
   // --- Ambient Music Loop Synthesizer ---
@@ -1084,7 +1339,7 @@ export default function App() {
 
   const startAmbientMusic = () => {
     stopAmbientMusic(); // Ensure no duplicates
-    
+
     try {
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       audioCtxRef.current = audioCtx;
@@ -1098,17 +1353,22 @@ export default function App() {
 
         // Sweet French Jazzy/Lounge progression: Cmaj7 -> Am7 -> Dm7 -> G7
         const progression = [
-          { bass: 65.41, chords: [130.81, 196.00, 246.94, 329.63] }, // C2, C3, G3, B3, E4
-          { bass: 55.00, chords: [110.00, 164.81, 220.00, 261.63] }, // A1, A2, E3, A3, C4
-          { bass: 73.42, chords: [146.83, 220.00, 293.66, 349.23] }, // D2, D3, A3, D4, F4
-          { bass: 49.00, chords: [98.00, 146.83, 196.00, 246.94] },  // G1, G2, D3, G3, B3
+          { bass: 65.41, chords: [130.81, 196.0, 246.94, 329.63] }, // C2, C3, G3, B3, E4
+          { bass: 55.0, chords: [110.0, 164.81, 220.0, 261.63] }, // A1, A2, E3, A3, C4
+          { bass: 73.42, chords: [146.83, 220.0, 293.66, 349.23] }, // D2, D3, A3, D4, F4
+          { bass: 49.0, chords: [98.0, 146.83, 196.0, 246.94] }, // G1, G2, D3, G3, B3
         ];
 
         const active = progression[chordIndex];
         const time = audioCtx.currentTime;
 
         // Custom synthesizer note generator helper
-        const triggerSynthNote = (freq: number, vol: number, attackTime: number, decayTime: number) => {
+        const triggerSynthNote = (
+          freq: number,
+          vol: number,
+          attackTime: number,
+          decayTime: number,
+        ) => {
           const osc = audioCtx.createOscillator();
           const gainNode = audioCtx.createGain();
           const filterNode = audioCtx.createBiquadFilter();
@@ -1119,8 +1379,8 @@ export default function App() {
           // Subtle lofi organic pitch tremor (vibrato)
           const vibratoOsc = audioCtx.createOscillator();
           const vibratoGain = audioCtx.createGain();
-          vibratoOsc.frequency.value = 4.8; 
-          vibratoGain.gain.value = 1.3; 
+          vibratoOsc.frequency.value = 4.8;
+          vibratoGain.gain.value = 1.3;
           vibratoOsc.connect(vibratoGain);
           vibratoGain.connect(osc.frequency);
           vibratoOsc.start();
@@ -1164,9 +1424,7 @@ export default function App() {
 
         if (step === 2 || step === 5) {
           // Play high melodic bells
-          const melodyFreq = step === 2 
-            ? active.chords[3] * 1.5 
-            : active.chords[2] * 2.0;
+          const melodyFreq = step === 2 ? active.chords[3] * 1.5 : active.chords[2] * 2.0;
           triggerSynthNote(melodyFreq, 0.035, 0.04, 0.35);
         }
 
@@ -1205,10 +1463,9 @@ export default function App() {
         if (step === 0) {
           chordIndex = (chordIndex + 1) % progression.length;
         }
-
       }, 315);
     } catch (e) {
-      console.warn("Failed to start synthesizer audio context", e);
+      console.warn('Failed to start synthesizer audio context', e);
     }
   };
 
@@ -1251,7 +1508,7 @@ export default function App() {
   // --- Daily Countdown Effect ---
   useEffect(() => {
     if (dailyCountdown === null) return;
-    
+
     if (dailyCountdown === 0) {
       // Done counting down! Start the game
       setDailyStarted(true);
@@ -1262,14 +1519,14 @@ export default function App() {
       playSfx(440, 'sine', 0.2, 0.12); // High beep for "GO!"
       return;
     }
-    
+
     const timer = setTimeout(() => {
-      setDailyCountdown(prev => (prev !== null ? prev - 1 : null));
+      setDailyCountdown((prev) => (prev !== null ? prev - 1 : null));
       if (dailyCountdown > 1) {
         playSfx(300, 'sine', 0.08, 0.08); // Normal tick beep
       }
     }, 1000);
-    
+
     return () => clearTimeout(timer);
   }, [dailyCountdown]);
 
@@ -1277,25 +1534,35 @@ export default function App() {
   useEffect(() => {
     const boardKey = `connexions_leaderboard_${dateStr}`;
     const savedBoard = localStorage.getItem(boardKey);
-    
+
     if (savedBoard) {
       setDailyLeaderboard(JSON.parse(savedBoard));
     } else {
       // Deterministic seed generation of French players for the day
       const namesPool = [
-        "Jean-Pierre", "Sophie L.", "Valentin", "Mireille", "Lucas_21", 
-        "Charlotte", "Yohan", "Amandine", "Sébastien", "Nathalie", "Cédric", "Clémentine"
+        'Jean-Pierre',
+        'Sophie L.',
+        'Valentin',
+        'Mireille',
+        'Lucas_21',
+        'Charlotte',
+        'Yohan',
+        'Amandine',
+        'Sébastien',
+        'Nathalie',
+        'Cédric',
+        'Clémentine',
       ];
-      
+
       // Shuffle name pool deterministically according to today's date hash
       const seededScores: LeaderboardEntry[] = [];
       const count = 5;
-      
+
       for (let i = 0; i < count; i++) {
         // Compute pseudo random index based on date hash
         const nameIdx = (dayHash + i * 7) % namesPool.length;
         // Compute completion times in seconds (e.g. from 48 seconds up to 210 seconds)
-        const timeSec = 52 + ((dayHash * (i + 1)) % 138); 
+        const timeSec = 52 + ((dayHash * (i + 1)) % 138);
         const guessCount = 4 + (i % 3);
 
         seededScores.push({
@@ -1303,7 +1570,7 @@ export default function App() {
           time: timeSec,
           guessesCount: guessCount,
           date: dateStr,
-          isUser: false
+          isUser: false,
         });
       }
 
@@ -1347,7 +1614,7 @@ export default function App() {
             parsed = docSnap.data() as GameHistoryState;
           }
         } catch (err) {
-          console.error("Error loading Firestore GameState:", err);
+          console.error('Error loading Firestore GameState:', err);
         }
       } else {
         // Load from sessionStorage
@@ -1355,7 +1622,9 @@ export default function App() {
         if (savedState) {
           try {
             parsed = JSON.parse(savedState);
-          } catch (e) {}
+          } catch {
+            /* ignore malformed JSON, fall back to defaults */
+          }
         }
       }
 
@@ -1363,10 +1632,12 @@ export default function App() {
 
       if (parsed) {
         // Validate that the saved words match the current active puzzle's correct words pool
-        const puzzleWords = new Set(puzzle.cats.flatMap(c => c.words));
-        const isMatchingPuzzle = parsed.shuffledWords && parsed.shuffledWords.length > 0 && 
-                                 parsed.shuffledWords.every((w: any) => puzzleWords.has(w.word));
-        
+        const puzzleWords = new Set(puzzle.cats.flatMap((c) => c.words));
+        const isMatchingPuzzle =
+          parsed.shuffledWords &&
+          parsed.shuffledWords.length > 0 &&
+          parsed.shuffledWords.every((w: any) => puzzleWords.has(w.word));
+
         if (!isMatchingPuzzle) {
           // Contaminated state or layout mismatch, force reset to fresh state!
           parsed = null;
@@ -1376,7 +1647,7 @@ export default function App() {
       if (parsed) {
         setSolvedCats(parsed.solvedCats || []);
         setLives(parsed.lives ?? 4);
-        
+
         let loadedGuesses: string[][] = [];
         if (parsed.guesses) {
           loadedGuesses = (parsed.guesses as any).map((g: any) => {
@@ -1393,12 +1664,13 @@ export default function App() {
         setResultStatus(parsed.isFinished ? (parsed.lives > 0 ? 'won' : 'lost') : null);
 
         if (gameMode === 'daily') {
-          const hasStarted = (parsed.solvedCats && parsed.solvedCats.length > 0) || 
-                             (parsed.guesses && parsed.guesses.length > 0) || 
-                             (parsed.elapsedTime && parsed.elapsedTime > 0) || 
-                             parsed.isFinished ||
-                             !!parsed.startedAt;
-          
+          const hasStarted =
+            (parsed.solvedCats && parsed.solvedCats.length > 0) ||
+            (parsed.guesses && parsed.guesses.length > 0) ||
+            (parsed.elapsedTime && parsed.elapsedTime > 0) ||
+            parsed.isFinished ||
+            !!parsed.startedAt;
+
           let loadedStartedAt = parsed.startedAt || null;
           if (hasStarted && !loadedStartedAt) {
             // Extrapolate startedAt from existing elapsedTime
@@ -1417,7 +1689,7 @@ export default function App() {
             setTimerSeconds(0);
             setTimerRunning(false);
           }
-          
+
           setDailyStarted(hasStarted);
         } else {
           setTimerRunning(false);
@@ -1448,11 +1720,17 @@ export default function App() {
           setTimerRunning(false);
           setStartedAt(null);
           setDailyStarted(false);
-          setStatusMessage({ text: '🔴 Mode Défi du jour actif ! Cliquez sur Commencer pour lancer le chrono.', type: 'info' });
+          setStatusMessage({
+            text: '🔴 Mode Défi du jour actif ! Cliquez sur Commencer pour lancer le chrono.',
+            type: 'info',
+          });
         } else {
           setTimerRunning(false);
           setTimerSeconds(0);
-          setStatusMessage({ text: 'Nouvelle grille commencée. Utilisez les indices au besoin.', type: 'info' });
+          setStatusMessage({
+            text: 'Nouvelle grille commencée. Utilisez les indices au besoin.',
+            type: 'info',
+          });
         }
       }
     };
@@ -1462,7 +1740,6 @@ export default function App() {
     return () => {
       isSubscribed = false;
     };
-
   }, [activePuzzleIndex, gameMode, dateStr, currentUser]);
 
   // Update game state when fields change
@@ -1470,13 +1747,14 @@ export default function App() {
     if (!words.length) return;
 
     // Only save if the words in state belong to the current active puzzle
-    const puzzleWords = new Set(puzzle.cats.flatMap(c => c.words));
-    const isMatchingPuzzle = words.every(w => puzzleWords.has(w.word));
+    const puzzleWords = new Set(puzzle.cats.flatMap((c) => c.words));
+    const isMatchingPuzzle = words.every((w) => puzzleWords.has(w.word));
     if (!isMatchingPuzzle) return;
 
-    const stateKey = gameMode === 'daily' 
-      ? `connexions_state_daily_${dateStr}` 
-      : `connexions_state_puzzle_${puzzle.id}`;
+    const stateKey =
+      gameMode === 'daily'
+        ? `connexions_state_daily_${dateStr}`
+        : `connexions_state_puzzle_${puzzle.id}`;
 
     const state: any = {
       solvedCats,
@@ -1486,21 +1764,27 @@ export default function App() {
       isFinished: gameEnded,
       shuffledWords: words,
       elapsedTime: timerSeconds,
-      startedAt
+      startedAt,
     };
-    
+
     if (currentUser) {
       // Enregistrer dans Firestore (async)
       const firestoreState = {
         ...state,
-        guesses: guesses.map(g => Array.isArray(g) ? g.join(',') : g),
+        guesses: guesses.map((g) => (Array.isArray(g) ? g.join(',') : g)),
         userId: currentUser.uid,
         puzzleId: stateKey,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       };
-      setDoc(doc(db, 'users', currentUser.uid, 'game_states', stateKey), firestoreState).catch(err => {
-        handleFirestoreError(err, OperationType.WRITE, `users/${currentUser.uid}/game_states/${stateKey}`);
-      });
+      setDoc(doc(db, 'users', currentUser.uid, 'game_states', stateKey), firestoreState).catch(
+        (err) => {
+          handleFirestoreError(
+            err,
+            OperationType.WRITE,
+            `users/${currentUser.uid}/game_states/${stateKey}`,
+          );
+        },
+      );
       if (gameMode === 'campaign') {
         sessionStorage.setItem('connexions_active_id', puzzle.id.toString());
       }
@@ -1511,16 +1795,29 @@ export default function App() {
         sessionStorage.setItem('connexions_active_id', puzzle.id.toString());
       }
     }
-  }, [words, selectedWords, solvedCats, lives, guesses, gameEnded, puzzle, timerSeconds, gameMode, dateStr, currentUser, startedAt]);
+  }, [
+    words,
+    selectedWords,
+    solvedCats,
+    lives,
+    guesses,
+    gameEnded,
+    puzzle,
+    timerSeconds,
+    gameMode,
+    dateStr,
+    currentUser,
+    startedAt,
+  ]);
 
   const initializeNewWords = (activePuzzle: Puzzle) => {
     const allWords: WordItem[] = [];
     activePuzzle.cats.forEach((cat, catIdx) => {
-      cat.words.forEach(word => {
+      cat.words.forEach((word) => {
         allWords.push({
           id: `${catIdx}-${word.toLowerCase()}`,
           word,
-          catIndex: catIdx
+          catIndex: catIdx,
         });
       });
     });
@@ -1541,24 +1838,28 @@ export default function App() {
     setHintText(null);
     setHintAvailable(true);
     setChallengeValue('');
-    
+
     if (gameMode === 'daily') {
       setDailyStarted(false);
       setTimerRunning(false);
       setTimerSeconds(0);
       setStartedAt(null);
       setDailyCountdown(null);
-      setStatusMessage({ text: '🔴 Grille réinitialisée. Cliquez sur Commencer pour lancer le chrono.', type: 'info' });
+      setStatusMessage({
+        text: '🔴 Grille réinitialisée. Cliquez sur Commencer pour lancer le chrono.',
+        type: 'info',
+      });
     } else {
-      setStatusMessage({ text: "Grille réinitialisée. Trouvez les connexions !", type: 'info' });
+      setStatusMessage({ text: 'Grille réinitialisée. Trouvez les connexions !', type: 'info' });
     }
-    
+
     // Clear from sessionStorage for immediate fresh load
-    const stateKey = gameMode === 'daily' 
-      ? `connexions_state_daily_${dateStr}` 
-      : `connexions_state_puzzle_${puzzle.id}`;
+    const stateKey =
+      gameMode === 'daily'
+        ? `connexions_state_daily_${dateStr}`
+        : `connexions_state_puzzle_${puzzle.id}`;
     sessionStorage.removeItem(stateKey);
-    
+
     playSfx(380, 'sine', 0.1);
   };
 
@@ -1589,7 +1890,7 @@ export default function App() {
 
     if (selectedWords.includes(word)) {
       playSfx(240, 'sine', 0.06);
-      setSelectedWords(prev => prev.filter(w => w !== word));
+      setSelectedWords((prev) => prev.filter((w) => w !== word));
     } else {
       if (selectedWords.length >= 4) {
         playSfx(140, 'sawtooth', 0.12);
@@ -1597,7 +1898,7 @@ export default function App() {
         return;
       }
       playSfx(380, 'sine', 0.06);
-      setSelectedWords(prev => [...prev, word]);
+      setSelectedWords((prev) => [...prev, word]);
     }
   };
 
@@ -1605,7 +1906,7 @@ export default function App() {
     e.preventDefault();
     handleUserGestureAudioTrigger();
 
-    const unsolvedCatIndex = [0, 1, 2, 3].find(idx => !solvedCats.includes(idx));
+    const unsolvedCatIndex = [0, 1, 2, 3].find((idx) => !solvedCats.includes(idx));
     if (unsolvedCatIndex === undefined) return;
 
     const lastCat = puzzle.cats[unsolvedCatIndex];
@@ -1616,19 +1917,22 @@ export default function App() {
       const updatedSolved = [...solvedCats, unsolvedCatIndex];
       setSolvedCats(updatedSolved);
       setChallengeValue('');
-      setStatusMessage({ text: `Bien joué ! C'est le groupe : "${lastCat.name}"`, type: 'success' });
+      setStatusMessage({
+        text: `Bien joué ! C'est le groupe : "${lastCat.name}"`,
+        type: 'success',
+      });
 
       // Trigger win
       setGameEnded(true);
       setResultStatus('won');
       setTimerRunning(false);
       updateProfileOnGameFinished(true, lives === 4, guesses.length + 1);
-      
+
       confetti({
         particleCount: 180,
         spread: 90,
         origin: { y: 0.55 },
-        colors: ['#EF4444', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B']
+        colors: ['#EF4444', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B'],
       });
 
       // If campaign, mark level completed
@@ -1642,14 +1946,14 @@ export default function App() {
         // Daily Challenge victory
         const boardKey = `connexions_leaderboard_${dateStr}`;
         const currentBoard: LeaderboardEntry[] = JSON.parse(localStorage.getItem(boardKey) || '[]');
-        
+
         const playerTime = timerSeconds;
         const userEntry: LeaderboardEntry = {
           name: `${playerName} (Vous)`,
           time: playerTime,
           guessesCount: guesses.length + 1,
           date: dateStr,
-          isUser: true
+          isUser: true,
         };
 
         const newBoard = [...currentBoard, userEntry];
@@ -1666,32 +1970,37 @@ export default function App() {
       setChallengeValue('');
       setIsChallengeShaking(true);
       setTimeout(() => setIsChallengeShaking(false), 560);
-      
+
       if (nextLives === 0) {
         // Lose the game!
         setGameEnded(true);
         setResultStatus('lost');
         setTimerRunning(false);
         // We do not force-reveal the final category to keep it unspoiled.
-        setStatusMessage({ text: `Niveau échoué ! Retentez votre chance pour dévouvrir cette catégorie mystère.`, type: 'error' });
+        setStatusMessage({
+          text: `Niveau échoué ! Retentez votre chance pour dévouvrir cette catégorie mystère.`,
+          type: 'error',
+        });
         updateProfileOnGameFinished(false, false, guesses.length + 1);
 
         if (gameMode === 'daily') {
           const boardKey = `connexions_leaderboard_${dateStr}`;
-          const currentBoard: LeaderboardEntry[] = JSON.parse(localStorage.getItem(boardKey) || '[]');
+          const currentBoard: LeaderboardEntry[] = JSON.parse(
+            localStorage.getItem(boardKey) || '[]',
+          );
           const userEntry: LeaderboardEntry = {
             name: `${playerName} (Échec)`,
             time: 9999,
             guessesCount: guesses.length + 1,
             date: dateStr,
-            isUser: true
+            isUser: true,
           };
           const newBoard = [...currentBoard, userEntry].sort((a, b) => a.time - b.time).slice(0, 7);
           setDailyLeaderboard(newBoard);
           localStorage.setItem(boardKey, JSON.stringify(newBoard));
         }
       } else {
-        setStatusMessage({ text: "Pas tout à fait, réessayez !", type: 'warning' });
+        setStatusMessage({ text: 'Pas tout à fait, réessayez !', type: 'warning' });
       }
     }
   };
@@ -1701,11 +2010,11 @@ export default function App() {
     if (selectedWords.length !== 4) return;
 
     // Identify categories
-    const matchingWords = words.filter(item => selectedWords.includes(item.word));
-    const catIndices = matchingWords.map(item => item.catIndex);
+    const matchingWords = words.filter((item) => selectedWords.includes(item.word));
+    const catIndices = matchingWords.map((item) => item.catIndex);
 
     const sortedSelected = [...selectedWords].sort();
-    const isAlreadyGuessed = guesses.some(g => {
+    const isAlreadyGuessed = guesses.some((g) => {
       const sortedG = [...g].sort();
       return JSON.stringify(sortedG) === JSON.stringify(sortedSelected);
     });
@@ -1722,18 +2031,24 @@ export default function App() {
     setGuesses(newGuesses);
 
     const firstCat = catIndices[0];
-    const isCorrect = catIndices.every(c => c === firstCat);
+    const isCorrect = catIndices.every((c) => c === firstCat);
 
     if (isCorrect) {
       playSuccessSfx();
       const updatedSolved = [...solvedCats, firstCat];
       setSolvedCats(updatedSolved);
       setSelectedWords([]);
-      
+
       if (updatedSolved.length === 3) {
-        setStatusMessage({ text: `Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces 4 derniers mots ?`, type: 'success' });
+        setStatusMessage({
+          text: `Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces 4 derniers mots ?`,
+          type: 'success',
+        });
       } else {
-        setStatusMessage({ text: `Bien joué ! C'est le groupe : "${puzzle.cats[firstCat].name}"`, type: 'success' });
+        setStatusMessage({
+          text: `Bien joué ! C'est le groupe : "${puzzle.cats[firstCat].name}"`,
+          type: 'success',
+        });
       }
 
       // Check win
@@ -1742,12 +2057,12 @@ export default function App() {
         setResultStatus('won');
         setTimerRunning(false);
         updateProfileOnGameFinished(true, lives === 4, newGuesses.length);
-        
+
         confetti({
           particleCount: 180,
           spread: 90,
           origin: { y: 0.55 },
-          colors: ['#EF4444', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B']
+          colors: ['#EF4444', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B'],
         });
 
         // If campaign, mark level completed
@@ -1760,8 +2075,10 @@ export default function App() {
         } else {
           // It is a Daily Challenge victory! Register user on today's leaderboard
           const boardKey = `connexions_leaderboard_${dateStr}`;
-          const currentBoard: LeaderboardEntry[] = JSON.parse(localStorage.getItem(boardKey) || '[]');
-          
+          const currentBoard: LeaderboardEntry[] = JSON.parse(
+            localStorage.getItem(boardKey) || '[]',
+          );
+
           // Inject user run
           const playerTime = timerSeconds;
           const userEntry: LeaderboardEntry = {
@@ -1769,12 +2086,12 @@ export default function App() {
             time: playerTime,
             guessesCount: newGuesses.length,
             date: dateStr,
-            isUser: true
+            isUser: true,
           };
 
           const newBoard = [...currentBoard, userEntry];
           newBoard.sort((a, b) => a.time - b.time);
-          
+
           // Restrict to top 6
           const croppedBoard = newBoard.slice(0, 7);
           setDailyLeaderboard(croppedBoard);
@@ -1784,7 +2101,7 @@ export default function App() {
     } else {
       // Find overlap amount
       const freqMap: { [key: number]: number } = {};
-      catIndices.forEach(c => {
+      catIndices.forEach((c) => {
         freqMap[c] = (freqMap[c] || 0) + 1;
       });
       const maxOverlap = Math.max(...Object.values(freqMap));
@@ -1796,13 +2113,13 @@ export default function App() {
 
       if (maxOverlap === 3) {
         playOneAwaySfx();
-        setStatusMessage({ text: "Presque ! Un seul mot vous échappe", type: 'warning' });
+        setStatusMessage({ text: 'Presque ! Un seul mot vous échappe', type: 'warning' });
       } else if (maxOverlap === 2) {
         playFailureSfx();
-        setStatusMessage({ text: "Vous avez trouvé la moitié", type: 'warning' });
+        setStatusMessage({ text: 'Vous avez trouvé la moitié', type: 'warning' });
       } else {
         playFailureSfx();
-        setStatusMessage({ text: "Vous êtes loin du compte", type: 'error' });
+        setStatusMessage({ text: 'Vous êtes loin du compte', type: 'error' });
       }
 
       if (nextLives === 0) {
@@ -1817,13 +2134,15 @@ export default function App() {
         if (gameMode === 'daily') {
           // Register DNF (did not finish) or last place in leaderboard
           const boardKey = `connexions_leaderboard_${dateStr}`;
-          const currentBoard: LeaderboardEntry[] = JSON.parse(localStorage.getItem(boardKey) || '[]');
+          const currentBoard: LeaderboardEntry[] = JSON.parse(
+            localStorage.getItem(boardKey) || '[]',
+          );
           const userEntry: LeaderboardEntry = {
             name: `${playerName} (Échec)`,
             time: 9999,
             guessesCount: newGuesses.length,
             date: dateStr,
-            isUser: true
+            isUser: true,
           };
           const newBoard = [...currentBoard, userEntry].sort((a, b) => a.time - b.time).slice(0, 7);
           setDailyLeaderboard(newBoard);
@@ -1835,7 +2154,7 @@ export default function App() {
 
   // Helper to format ticking seconds back to mm:ss format
   const formatTime = (totalSeconds: number) => {
-    if (totalSeconds >= 9999) return "DNF";
+    if (totalSeconds >= 9999) return 'DNF';
     const mins = Math.floor(totalSeconds / 60);
     const secs = totalSeconds % 60;
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
@@ -1843,29 +2162,33 @@ export default function App() {
 
   const getDifficultyColorStyles = (diff: 'easy' | 'medium' | 'hard' | 'tricky') => {
     switch (diff) {
-      case 'easy': 
+      case 'easy':
         return { bg: 'bg-[#f4d03f]', border: 'border-[#ebd15f]/20', text: 'text-[#332f1b]' }; // NYT Yellow
-      case 'medium': 
+      case 'medium':
         return { bg: 'bg-[#a3cb38]', border: 'border-[#94b651]/20', text: 'text-[#1d3004]' }; // NYT Green
-      case 'hard': 
+      case 'hard':
         return { bg: 'bg-[#7ebfec]', border: 'border-[#adcbe0]/20', text: 'text-[#112f44]' }; // NYT Blue
-      case 'tricky': 
+      case 'tricky':
         return { bg: 'bg-[#ba8cef]', border: 'border-[#cca7e5]/20', text: 'text-[#32164a]' }; // NYT Purple
     }
   };
 
   const getDifficultyTitle = (diff: 'easy' | 'medium' | 'hard' | 'tricky') => {
     switch (diff) {
-      case 'easy': return 'Thème Facile';
-      case 'medium': return 'Thème Moyen';
-      case 'hard': return 'Thème Difficile';
-      case 'tricky': return 'Thème Cruel';
+      case 'easy':
+        return 'Thème Facile';
+      case 'medium':
+        return 'Thème Moyen';
+      case 'hard':
+        return 'Thème Difficile';
+      case 'tricky':
+        return 'Thème Cruel';
     }
   };
 
   // Get active items in current gameboard (unsolved words)
   const getActiveWordItems = () => {
-    return words.filter(item => !solvedCats.includes(item.catIndex));
+    return words.filter((item) => !solvedCats.includes(item.catIndex));
   };
 
   const handleRequestHint = () => {
@@ -1874,7 +2197,7 @@ export default function App() {
 
     playSfx(300, 'triangle', 0.2);
 
-    const unsolvedIndices = [0, 1, 2, 3].filter(idx => !solvedCats.includes(idx));
+    const unsolvedIndices = [0, 1, 2, 3].filter((idx) => !solvedCats.includes(idx));
     if (!unsolvedIndices.length) return;
 
     const chosenCatIndex = unsolvedIndices[Math.floor(Math.random() * unsolvedIndices.length)];
@@ -1883,7 +2206,7 @@ export default function App() {
     const hintPool = [
       `Le mot "${cat.words[0]}" fait partie d'un groupe de niveau "${getDifficultyTitle(cat.difficulty).split(' ')[1]}".`,
       `Il y a un thème en lien direct avec : "${cat.name.split(' ')[0]}...".`,
-      `Le mot "${cat.words[Math.floor(Math.random() * 4)]}" est relié à la catégorie "${cat.name}".`
+      `Le mot "${cat.words[Math.floor(Math.random() * 4)]}" est relié à la catégorie "${cat.name}".`,
     ];
 
     setHintText(hintPool[Math.floor(Math.random() * hintPool.length)]);
@@ -1892,14 +2215,18 @@ export default function App() {
 
   // Resets progression
   const handleResetProgressConfirm = () => {
-    if (window.confirm("Voulez-vous supprimer votre historique de jeu, vos statistiques et vos niveaux terminés ?")) {
+    if (
+      window.confirm(
+        'Voulez-vous supprimer votre historique de jeu, vos statistiques et vos niveaux terminés ?',
+      )
+    ) {
       playSfx(100, 'sawtooth', 0.4);
       localStorage.clear();
       setCompletedLevels([]);
       setActivePuzzleIndex(0);
       setGameMode('campaign');
       setPlayerName('Joueur Anonyme');
-      setStatusMessage({ text: "Progression effacée !", type: 'info' });
+      setStatusMessage({ text: 'Progression effacée !', type: 'info' });
     }
   };
 
@@ -1908,35 +2235,43 @@ export default function App() {
     playSfx(500, 'sine', 0.12);
 
     let rowsString = '';
-    guesses.forEach(g => {
-      const rowEmojis = g.map(word => {
+    guesses.forEach((g) => {
+      const rowEmojis = g.map((word) => {
         let diff: any = 'easy';
-        puzzle.cats.forEach(c => {
+        puzzle.cats.forEach((c) => {
           if (c.words.includes(word)) diff = c.difficulty;
         });
 
         switch (diff) {
-          case 'easy': return '🟨';
-          case 'medium': return '🟩';
-          case 'hard': return '🟦';
-          case 'tricky': return '🟪';
-          default: return '⬜';
+          case 'easy':
+            return '🟨';
+          case 'medium':
+            return '🟩';
+          case 'hard':
+            return '🟦';
+          case 'tricky':
+            return '🟪';
+          default:
+            return '⬜';
         }
       });
       rowsString += rowEmojis.join('') + '\n';
     });
 
-    const header = gameMode === 'campaign' 
-      ? `Connexions de Mots • Chapitre ${Math.ceil(puzzle.id / 5)} - Niveau ${((puzzle.id - 1) % 5) + 1}\n`
-      : `Connexions de Mots • Défi du Jour du ${dateStr}\n`;
+    const header =
+      gameMode === 'campaign'
+        ? `Connexions de Mots • Chapitre ${Math.ceil(puzzle.id / 5)} - Niveau ${((puzzle.id - 1) % 5) + 1}\n`
+        : `Connexions de Mots • Défi du Jour du ${dateStr}\n`;
 
-    const stats = resultStatus === 'won'
-      ? `Résolu en ${guesses.length} essai(s) ! 🏆 ${gameMode === 'daily' ? `Temps : ${formatTime(timerSeconds)}` : ''}`
-      : `Défaite honorable sur ce niveau d'élite. 🧠`;
+    const stats =
+      resultStatus === 'won'
+        ? `Résolu en ${guesses.length} essai(s) ! 🏆 ${gameMode === 'daily' ? `Temps : ${formatTime(timerSeconds)}` : ''}`
+        : `Défaite honorable sur ce niveau d'élite. 🧠`;
 
     const shareText = `${header}${rowsString}${stats}\nJouez sur Connexions de Mots !`;
 
-    navigator.clipboard.writeText(shareText)
+    navigator.clipboard
+      .writeText(shareText)
       .then(() => {
         setStatusMessage({ text: 'Score copié dans le presse-papier !', type: 'success' });
       })
@@ -1950,7 +2285,6 @@ export default function App() {
       {/* 1. Global Navigation Bar Header (Polished French Modern styling) */}
       <nav className="w-full bg-[#EFEFEA] border-b border-neutral-300 px-4 py-3 sticky top-0 z-40 shadow-xs">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
-          
           {/* Logo brand & profile */}
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-start">
             <div className="flex items-center gap-2">
@@ -1977,8 +2311,12 @@ export default function App() {
                 className="flex items-center gap-1.5 bg-white hover:bg-neutral-50 border border-neutral-300 px-2.5 py-1.5 rounded-full text-xs font-semibold text-neutral-850 shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
                 title="Ouvrir mon Espace Profil"
               >
-                <span className="text-sm select-none" role="img" aria-label="avatar">{profile.avatar}</span>
-                <span className="truncate max-w-20 sm:max-w-28 text-neutral-800">{profile.name}</span>
+                <span className="text-sm select-none" role="img" aria-label="avatar">
+                  {profile.avatar}
+                </span>
+                <span className="truncate max-w-20 sm:max-w-28 text-neutral-800">
+                  {profile.name}
+                </span>
               </button>
 
               {!currentUser ? (
@@ -2003,10 +2341,14 @@ export default function App() {
 
           {/* Audio synthezisers controls & settings button row */}
           <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap sm:flex-nowrap">
-            
             {/* Global Campaign Hearts Display */}
-            <div className="flex items-center gap-1.5 bg-white border border-neutral-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold shadow-xs select-none shrink-0" title="Vos cœurs de campagne (Illimités)">
-              <span className="text-[10px] text-neutral-500 uppercase font-mono tracking-wider font-bold hidden xs:inline">Cœurs :</span>
+            <div
+              className="flex items-center gap-1.5 bg-white border border-neutral-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold shadow-xs select-none shrink-0"
+              title="Vos cœurs de campagne (Illimités)"
+            >
+              <span className="text-[10px] text-neutral-500 uppercase font-mono tracking-wider font-bold hidden xs:inline">
+                Cœurs :
+              </span>
               <div className="flex items-center gap-1.5 text-rose-600 animate-pulse font-bold font-mono">
                 <Heart className="w-4 h-4 text-rose-600 fill-rose-600" />
                 <span>Illimités (∞)</span>
@@ -2017,15 +2359,24 @@ export default function App() {
             <button
               onClick={() => setMusicEnabled(!musicEnabled)}
               className={`flex items-center gap-1.5 py-1.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all duration-150 shadow-xs ${
-                musicEnabled 
-                  ? 'bg-amber-100 text-amber-900 border-amber-400 font-bold ring-2 ring-amber-300' 
+                musicEnabled
+                  ? 'bg-amber-100 text-amber-900 border-amber-400 font-bold ring-2 ring-amber-300'
                   : 'bg-white text-neutral-600 border-neutral-300 hover:bg-neutral-100'
               }`}
-              title={musicEnabled ? "Désactiver la musique d'ambiance" : "Musique d'ambiance lofi interactive"}
+              title={
+                musicEnabled
+                  ? "Désactiver la musique d'ambiance"
+                  : "Musique d'ambiance lofi interactive"
+              }
             >
-              <Music className={`w-3.5 h-3.5 ${musicEnabled ? 'animate-spin' : ''}`} style={{ animationDuration: '6s' }} />
+              <Music
+                className={`w-3.5 h-3.5 ${musicEnabled ? 'animate-spin' : ''}`}
+                style={{ animationDuration: '6s' }}
+              />
               <span>Musique</span>
-              <span className={`w-1.5 h-1.5 rounded-full ${musicEnabled ? 'bg-amber-500' : 'bg-neutral-300'}`} />
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${musicEnabled ? 'bg-amber-500' : 'bg-neutral-300'}`}
+              />
             </button>
 
             {/* Sound Effects toggle */}
@@ -2037,11 +2388,19 @@ export default function App() {
                 playSfx(440, 'sine', 0.1);
               }}
               className={`p-2 rounded-xl border text-neutral-600 hover:text-neutral-900 transition-all cursor-pointer shadow-xs ${
-                soundEffectsEnabled ? 'bg-white border-neutral-300 hover:bg-neutral-100' : 'bg-neutral-200/50 border-neutral-300 text-neutral-400'
+                soundEffectsEnabled
+                  ? 'bg-white border-neutral-300 hover:bg-neutral-100'
+                  : 'bg-neutral-200/50 border-neutral-300 text-neutral-400'
               }`}
-              title={soundEffectsEnabled ? "Couper les effets sonores" : "Activer les effets sonores"}
+              title={
+                soundEffectsEnabled ? 'Couper les effets sonores' : 'Activer les effets sonores'
+              }
             >
-              {soundEffectsEnabled ? <Volume2 className="w-4.5 h-4.5" /> : <VolumeX className="w-4.5 h-4.5" />}
+              {soundEffectsEnabled ? (
+                <Volume2 className="w-4.5 h-4.5" />
+              ) : (
+                <VolumeX className="w-4.5 h-4.5" />
+              )}
             </button>
 
             {/* Rules Trigger */}
@@ -2057,8 +2416,8 @@ export default function App() {
             <button
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
               className={`p-2 rounded-xl border transition-all cursor-pointer flex items-center gap-1 shadow-xs ${
-                isSidebarOpen 
-                  ? 'bg-neutral-950 text-white border-neutral-999' 
+                isSidebarOpen
+                  ? 'bg-neutral-950 text-white border-neutral-999'
                   : 'bg-white text-neutral-600 border-neutral-300 hover:bg-neutral-100'
               }`}
               title="Ouvrir le dictionnaire"
@@ -2066,17 +2425,14 @@ export default function App() {
               <BookOpen className="w-4.5 h-4.5" />
               <span className="text-xs font-bold hidden md:inline">Dictionnaire</span>
             </button>
-
           </div>
         </div>
       </nav>
 
       {/* 2. Main content block - flex layout supporting the side dictionary nicely */}
       <div className="w-full max-w-6xl mx-auto px-4 mt-6 flex flex-col lg:flex-row gap-8 items-start relative justify-center">
-        
         {/* Play game section */}
         <div className="w-full lg:max-w-xl xl:max-w-2xl mx-auto flex flex-col items-center">
-          
           {/* Mode Switch Pills */}
           <div className="bg-[#E5E4DE] p-1 rounded-2xl flex w-full max-w-sm mb-6 border border-neutral-300/70 shadow-xs">
             <button
@@ -2111,6 +2467,7 @@ export default function App() {
           </div>
 
           {/* Dynamic mode interface */}
+          {/* eslint-disable-next-line no-constant-condition -- hearts-blocking screen is disabled while campaign lives are unlimited (see line ~1072) */}
           {gameMode === 'campaign' && false ? (
             /* BLOCKED NO HEARTS SCREEN */
             <motion.div
@@ -2128,32 +2485,36 @@ export default function App() {
                 Épuisement des Cœurs Globaux !
               </h2>
               <p className="text-neutral-600 text-xs mt-3 italic max-w-md">
-                Toutes vos forces de campagne littéraire se sont évanouies. Vous devez attendre pour que vos cœurs se régénèrent afin de repartir à l'écriture.
+                Toutes vos forces de campagne littéraire se sont évanouies. Vous devez attendre pour
+                que vos cœurs se régénèrent afin de repartir à l'écriture.
               </p>
 
               <div className="mt-6 bg-rose-50 border border-rose-150 rounded-2xl p-5 w-full max-w-sm flex flex-col items-center gap-3">
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-neutral-600 font-bold font-mono">Statut :</span>
-                  <span className="text-[10.5px] uppercase font-mono tracking-wider font-extrabold text-rose-600 animate-pulse">En recharge...</span>
+                  <span className="text-[10.5px] uppercase font-mono tracking-wider font-extrabold text-rose-600 animate-pulse">
+                    En recharge...
+                  </span>
                 </div>
 
                 <div className="flex gap-1.5">
                   {[1, 2, 3].map((hIdx) => (
-                    <Heart
-                      key={hIdx}
-                      className="w-6 h-6 text-neutral-300 fill-neutral-200"
-                    />
+                    <Heart key={hIdx} className="w-6 h-6 text-neutral-300 fill-neutral-200" />
                   ))}
                 </div>
 
                 <div className="text-sm font-mono mt-2 text-neutral-700 font-bold">
-                  Prochain cœur dans : <span className="text-rose-600 font-black animate-pulse text-lg">{getRegenCountdown()}</span>
+                  Prochain cœur dans :{' '}
+                  <span className="text-rose-600 font-black animate-pulse text-lg">
+                    {getRegenCountdown()}
+                  </span>
                 </div>
               </div>
 
               <div className="mt-8 flex flex-col items-center gap-3 w-full">
                 <p className="text-[11px] text-neutral-500 font-semibold">
-                  💡 Astuce : En attendant la régénération, vous pouvez relever le <strong>Défi du Jour</strong> qui n'exige aucun cœur de campagne !
+                  💡 Astuce : En attendant la régénération, vous pouvez relever le{' '}
+                  <strong>Défi du Jour</strong> qui n'exige aucun cœur de campagne !
                 </p>
                 <button
                   onClick={() => {
@@ -2189,33 +2550,51 @@ export default function App() {
                   </span>
 
                   <h2 className="font-serif font-black text-3xl text-neutral-900 leading-tight font-serif">
-                    {CHAPTERS.find(c => c.id === chapterFinishedSuccess)?.name?.split(' : ')[1] || `Chapitre ${chapterFinishedSuccess}`}
+                    {CHAPTERS.find((c) => c.id === chapterFinishedSuccess)?.name?.split(' : ')[1] ||
+                      `Chapitre ${chapterFinishedSuccess}`}
                   </h2>
 
                   <p className="text-neutral-600 text-xs mt-3 italic max-w-md">
-                    "Une œuvre accomplie avec prestance et intelligence." Vos succès ont été validés définitivement.
+                    "Une œuvre accomplie avec prestance et intelligence." Vos succès ont été validés
+                    définitivement.
                   </p>
 
                   {/* Stars summary */}
                   {(() => {
-                    const chapterPuzzles = PUZZLES.filter(p => p.chapterId === chapterFinishedSuccess);
-                    const chapterStarsWon = chapterPuzzles.reduce((acc, p) => acc + (profile.validatedStars[p.id] || 0), 0);
-                    
+                    const chapterPuzzles = PUZZLES.filter(
+                      (p) => p.chapterId === chapterFinishedSuccess,
+                    );
+                    const chapterStarsWon = chapterPuzzles.reduce(
+                      (acc, p) => acc + (profile.validatedStars[p.id] || 0),
+                      0,
+                    );
+
                     return (
                       <div className="mt-6 bg-white border border-neutral-300 rounded-2xl p-6 w-full max-w-md flex flex-col items-center shadow-xs">
-                        <span className="text-[10px] font-mono text-neutral-400 uppercase font-black tracking-widest">Étoiles Validées</span>
+                        <span className="text-[10px] font-mono text-neutral-400 uppercase font-black tracking-widest">
+                          Étoiles Validées
+                        </span>
                         <div className="flex items-center gap-1.5 mt-2">
-                          <span className="font-serif text-3xl font-black text-neutral-900">{chapterStarsWon}</span>
+                          <span className="font-serif text-3xl font-black text-neutral-900">
+                            {chapterStarsWon}
+                          </span>
                           <span className="text-amber-500 text-3xl">★</span>
-                          <span className="font-serif text-xl font-bold text-neutral-400">/ 15</span>
+                          <span className="font-serif text-xl font-bold text-neutral-400">
+                            / 15
+                          </span>
                         </div>
 
                         <div className="grid grid-cols-5 gap-2 w-full mt-4 border-t border-neutral-150 pt-4">
                           {chapterPuzzles.map((p) => {
                             const stars = profile.validatedStars[p.id] || 0;
                             return (
-                              <div key={p.id} className="flex flex-col items-center bg-neutral-50 border border-neutral-200 rounded-lg p-1.5">
-                                <span className="text-[8px] font-mono text-neutral-500 font-bold">Niv. {p.levelId}</span>
+                              <div
+                                key={p.id}
+                                className="flex flex-col items-center bg-neutral-50 border border-neutral-200 rounded-lg p-1.5"
+                              >
+                                <span className="text-[8px] font-mono text-neutral-500 font-bold">
+                                  Niv. {p.levelId}
+                                </span>
                                 <div className="flex gap-0.5 mt-1 animate-pulse">
                                   {[1, 2, 3].map((sIdx) => (
                                     <span key={sIdx} className="text-[10px] text-amber-500">
@@ -2235,23 +2614,54 @@ export default function App() {
                   <div className="mt-6 w-full max-w-md bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 rounded-2xl p-5 text-left">
                     <div className="flex items-center gap-1.5 mb-2.5">
                       <Sparkles className="w-5 h-5 text-amber-600 animate-pulse" />
-                      <span className="text-xs font-mono font-black text-amber-950 uppercase tracking-widest">Skins de Grille :</span>
+                      <span className="text-xs font-mono font-black text-amber-950 uppercase tracking-widest">
+                        Skins de Grille :
+                      </span>
                     </div>
                     <div className="space-y-2">
                       {[
-                        { stars: 5, name: "Thème Encre de Minuit 🌌", state: currentTotalStars >= 5 },
-                        { stars: 15, name: "Thème Café Littéraire ☕", state: currentTotalStars >= 15 },
-                        { stars: 30, name: "Thème Jardin Émeraude 🌿", state: currentTotalStars >= 30 },
-                        { stars: 45, name: "Thème Plume Impériale 🪶", state: currentTotalStars >= 45 }
+                        {
+                          stars: 5,
+                          name: 'Thème Encre de Minuit 🌌',
+                          state: currentTotalStars >= 5,
+                        },
+                        {
+                          stars: 15,
+                          name: 'Thème Café Littéraire ☕',
+                          state: currentTotalStars >= 15,
+                        },
+                        {
+                          stars: 30,
+                          name: 'Thème Jardin Émeraude 🌿',
+                          state: currentTotalStars >= 30,
+                        },
+                        {
+                          stars: 45,
+                          name: 'Thème Plume Impériale 🪶',
+                          state: currentTotalStars >= 45,
+                        },
                       ].map((r, rIdx) => (
-                        <div key={rIdx} className="flex items-center justify-between text-xs font-semibold">
-                          <span className={r.state ? "text-neutral-800 font-bold" : "text-neutral-400 line-through"}>
+                        <div
+                          key={rIdx}
+                          className="flex items-center justify-between text-xs font-semibold"
+                        >
+                          <span
+                            className={
+                              r.state
+                                ? 'text-neutral-800 font-bold'
+                                : 'text-neutral-400 line-through'
+                            }
+                          >
                             {r.name}
                           </span>
-                          <span className={`px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase ${
-                            r.state ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-neutral-100 text-neutral-400"
-                          }`}>
-                            {r.state ? "Débloqué" : `Requis : ${r.stars} ★`}
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase ${
+                              r.state
+                                ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                : 'bg-neutral-100 text-neutral-400'
+                            }`}
+                          >
+                            {r.state ? 'Débloqué' : `Requis : ${r.stars} ★`}
                           </span>
                         </div>
                       ))}
@@ -2286,7 +2696,8 @@ export default function App() {
                         Choisissez votre Chapitre
                       </h2>
                       <p className="text-neutral-600 text-xs mt-1 max-w-sm mx-auto">
-                        Parcourez 5 chapitres thématiques de difficulté croissante. Réussissez chaque niveau pour débloquer le suivant !
+                        Parcourez 5 chapitres thématiques de difficulté croissante. Réussissez
+                        chaque niveau pour débloquer le suivant !
                       </p>
                     </div>
 
@@ -2294,9 +2705,13 @@ export default function App() {
                     <div className="flex items-center gap-2 bg-amber-100 border border-amber-300 px-4 py-2.5 rounded-2xl shadow-3xs shrink-0 font-bold select-none hover:scale-102 transition-all">
                       <Star className="w-5 h-5 text-amber-500 fill-amber-500 animate-pulse" />
                       <div className="text-left font-mono">
-                        <span className="text-lg font-black text-amber-900">{currentTotalStars}</span>
+                        <span className="text-lg font-black text-amber-900">
+                          {currentTotalStars}
+                        </span>
                         <span className="text-xs text-neutral-500"> / 75 🌟</span>
-                        <div className="text-[8px] uppercase font-mono tracking-widest text-[#B25E00] font-extrabold leading-none mt-0.5">Étoiles totales</div>
+                        <div className="text-[8px] uppercase font-mono tracking-widest text-[#B25E00] font-extrabold leading-none mt-0.5">
+                          Étoiles totales
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -2304,20 +2719,22 @@ export default function App() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full">
                     {CHAPTERS.map((ch) => {
                       // Chapter statistics
-                      const chPuzzles = PUZZLES.filter(p => p.chapterId === ch.id);
-                      const solvedCount = chPuzzles.filter(p => completedLevels.includes(p.id)).length;
+                      const chPuzzles = PUZZLES.filter((p) => p.chapterId === ch.id);
+                      const solvedCount = chPuzzles.filter((p) =>
+                        completedLevels.includes(p.id),
+                      ).length;
                       const isChapterCompleted = solvedCount === 5;
-                      
+
                       // Calculate levels unlocked count
                       const unlockedCount = chPuzzles.filter((p) => {
                         if (p.levelId === 1) return true;
-                        const prevP = chPuzzles.find(item => item.levelId === p.levelId - 1);
+                        const prevP = chPuzzles.find((item) => item.levelId === p.levelId - 1);
                         return prevP && completedLevels.includes(prevP.id);
                       }).length;
 
                       // Chapter visual identifiers
-                      const chIcons = ["📚", "🍇", "🎨", "🌌", "👑"];
-                      const currentEmoji = chIcons[ch.id - 1] || "📖";
+                      const chIcons = ['📚', '🍇', '🎨', '🌌', '👑'];
+                      const currentEmoji = chIcons[ch.id - 1] || '📖';
 
                       return (
                         <div
@@ -2352,19 +2769,25 @@ export default function App() {
                           <div className="mt-5 pt-4 border-t border-neutral-200/60">
                             <div className="flex justify-between items-center text-[10px] font-mono mb-1.5 font-bold text-neutral-500">
                               <span>Progression :</span>
-                              <span className={isChapterCompleted ? "text-emerald-600" : "text-neutral-700"}>
-                                {solvedCount} / 5 résolus {isChapterCompleted ? "🏆" : ""}
+                              <span
+                                className={
+                                  isChapterCompleted ? 'text-emerald-600' : 'text-neutral-700'
+                                }
+                              >
+                                {solvedCount} / 5 résolus {isChapterCompleted ? '🏆' : ''}
                               </span>
                             </div>
                             <div className="w-full bg-neutral-200 h-1.5 rounded-full overflow-hidden">
                               <div
-                                className={`h-full rounded-full transition-all duration-500 ${isChapterCompleted ? "bg-emerald-500" : "bg-neutral-800"}`}
+                                className={`h-full rounded-full transition-all duration-500 ${isChapterCompleted ? 'bg-emerald-500' : 'bg-neutral-800'}`}
                                 style={{ width: `${(solvedCount / 5) * 100}%` }}
                               />
                             </div>
                             <div className="mt-2.5 flex justify-between items-center text-[9px] font-mono text-neutral-400 font-bold">
                               <span>Débloqués : {unlockedCount} / 5</span>
-                              <span className="text-amber-700 font-bold group-hover:underline uppercase tracking-wide">Ouvrir →</span>
+                              <span className="text-amber-700 font-bold group-hover:underline uppercase tracking-wide">
+                                Ouvrir →
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -2376,12 +2799,15 @@ export default function App() {
                 /* 2. SPECIFIC CHAPTER CHOSEN: DETAIL VIEWER WITH LEVELS SELECTOR */
                 <div className="w-full flex flex-col items-center">
                   {(() => {
-                    const ch = CHAPTERS.find(idx => idx.id === selectedCampaignChapterId)!;
-                    const chPuzzles = PUZZLES.filter(p => p.chapterId === selectedCampaignChapterId);
-                    const solvedCount = chPuzzles.filter(p => completedLevels.includes(p.id)).length;
-                    const isChapterCompleted = solvedCount === 5;
-                    const chIcons = ["📚", "🍇", "🎨", "🌌", "👑"];
-                    const currentEmoji = chIcons[ch.id - 1] || "📖";
+                    const ch = CHAPTERS.find((idx) => idx.id === selectedCampaignChapterId)!;
+                    const chPuzzles = PUZZLES.filter(
+                      (p) => p.chapterId === selectedCampaignChapterId,
+                    );
+                    const solvedCount = chPuzzles.filter((p) =>
+                      completedLevels.includes(p.id),
+                    ).length;
+                    const chIcons = ['📚', '🍇', '🎨', '🌌', '👑'];
+                    const currentEmoji = chIcons[ch.id - 1] || '📖';
 
                     return (
                       <div className="bg-[#EFEFEA] border border-neutral-300 rounded-3xl p-5 w-full shadow-sm text-center">
@@ -2408,7 +2834,9 @@ export default function App() {
                             {currentEmoji}
                           </span>
                           <div className="flex-1 min-w-0">
-                             <span className="text-[9px] font-mono uppercase text-neutral-400 font-black tracking-widest block">Aventure Littéraire</span>
+                            <span className="text-[9px] font-mono uppercase text-neutral-400 font-black tracking-widest block">
+                              Aventure Littéraire
+                            </span>
                             <h2 className="font-serif font-black text-2xl text-neutral-900 leading-tight mt-0.5">
                               {ch.name.split(' : ')[1]}
                             </h2>
@@ -2430,15 +2858,21 @@ export default function App() {
                               </span>
                             )}
                           </div>
-                          
+
                           <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
                             {chPuzzles.map((p, pIdx) => {
                               const isCompleted = isLevelCompleted(p.id);
                               const isActive = selectedCampaignLevelId === p.id;
                               const isBoss = p.levelId === 5;
-                              const prevP = chPuzzles.find(item => item.levelId === p.levelId - 1);
-                              const isLocked = p.levelId > 1 && (!prevP || !isLevelCompleted(prevP.id));
-                              const levelStars = (profile.validatedStars || {})[p.id] || (profile.currentChapterStars || {})[p.id] || 0;
+                              const prevP = chPuzzles.find(
+                                (item) => item.levelId === p.levelId - 1,
+                              );
+                              const isLocked =
+                                p.levelId > 1 && (!prevP || !isLevelCompleted(prevP.id));
+                              const levelStars =
+                                (profile.validatedStars || {})[p.id] ||
+                                (profile.currentChapterStars || {})[p.id] ||
+                                0;
 
                               return (
                                 <button
@@ -2446,15 +2880,25 @@ export default function App() {
                                   onClick={() => {
                                     if (isLocked) {
                                       playSfx(140, 'sawtooth', 0.12);
-                                      setStatusMessage({ text: "🔒 Terminez d'abord le niveau précédent de ce chapitre pour débloquer cette grille !", type: 'warning' });
+                                      setStatusMessage({
+                                        text: "🔒 Terminez d'abord le niveau précédent de ce chapitre pour débloquer cette grille !",
+                                        type: 'warning',
+                                      });
                                       return;
                                     }
                                     playSfx(340 + pIdx * 30, 'sine', 0.08);
-                                    setActivePuzzleIndex(PUZZLES.findIndex(item => item.id === p.id));
+                                    setActivePuzzleIndex(
+                                      PUZZLES.findIndex((item) => item.id === p.id),
+                                    );
                                     setSelectedCampaignLevelId(p.id);
-                                    localStorage.setItem('connexions_selected_level', p.id.toString());
+                                    localStorage.setItem(
+                                      'connexions_selected_level',
+                                      p.id.toString(),
+                                    );
                                     setTimeout(() => {
-                                      const el = document.getElementById('active-level-board') || document.getElementById('victory-board');
+                                      const el =
+                                        document.getElementById('active-level-board') ||
+                                        document.getElementById('victory-board');
                                       if (el) {
                                         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                                       }
@@ -2468,8 +2912,10 @@ export default function App() {
                                         : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50 hover:border-neutral-400 hover:scale-[1.02] cursor-pointer shadow-2xs'
                                   }`}
                                 >
-                                  <span className="text-[9px] font-bold block uppercase tracking-wider opacity-75">Niveau {p.levelId}</span>
-                                  
+                                  <span className="text-[9px] font-bold block uppercase tracking-wider opacity-75">
+                                    Niveau {p.levelId}
+                                  </span>
+
                                   <span className="font-serif text-[11px] font-black px-1 text-center line-clamp-1 max-w-full italic mb-0.5">
                                     {p.title}
                                   </span>
@@ -2478,20 +2924,34 @@ export default function App() {
                                     <Lock className="w-3.5 h-3.5 text-neutral-400" />
                                   ) : isBoss ? (
                                     <div className="flex items-center gap-0.5">
-                                      <span className={`text-[12px] ${isActive ? 'text-amber-400 animate-bounce' : 'text-neutral-800'}`} title="Boss du Chapitre !">💀</span>
-                                      {isCompleted && <Check className="w-3.5 h-3.5 text-emerald-600 font-bold" />}
+                                      <span
+                                        className={`text-[12px] ${isActive ? 'text-amber-400 animate-bounce' : 'text-neutral-800'}`}
+                                        title="Boss du Chapitre !"
+                                      >
+                                        💀
+                                      </span>
+                                      {isCompleted && (
+                                        <Check className="w-3.5 h-3.5 text-emerald-600 font-bold" />
+                                      )}
                                     </div>
                                   ) : isCompleted ? (
-                                    <Check className={`w-4 h-4 ${isActive ? 'text-amber-300 animate-pulse' : 'text-emerald-500'}`} />
+                                    <Check
+                                      className={`w-4 h-4 ${isActive ? 'text-amber-300 animate-pulse' : 'text-emerald-500'}`}
+                                    />
                                   ) : (
-                                    <Play className={`w-3.5 h-3.5 ${isActive ? 'text-amber-300 animate-pulse' : 'text-neutral-400'}`} />
+                                    <Play
+                                      className={`w-3.5 h-3.5 ${isActive ? 'text-amber-300 animate-pulse' : 'text-neutral-400'}`}
+                                    />
                                   )}
 
                                   {/* Render level stars */}
                                   {!isLocked && levelStars > 0 && (
                                     <div className="flex gap-0.5 mt-1 scale-90 translate-y-0.5 animate-pulse">
                                       {[1, 2, 3].map((sIndex) => (
-                                        <span key={sIndex} className="text-amber-500 text-[10px] select-none">
+                                        <span
+                                          key={sIndex}
+                                          className="text-amber-500 text-[10px] select-none"
+                                        >
                                           {sIndex <= levelStars ? '★' : '☆'}
                                         </span>
                                       ))}
@@ -2516,7 +2976,10 @@ export default function App() {
                             onClick={() => {
                               playSfx(200, 'sine', 0.1);
                               setSelectedCampaignChapterId(ch.id - 1);
-                              localStorage.setItem('connexions_selected_chapter', (ch.id - 1).toString());
+                              localStorage.setItem(
+                                'connexions_selected_chapter',
+                                (ch.id - 1).toString(),
+                              );
                               const targetIdx = (ch.id - 2) * 5;
                               setActivePuzzleIndex(targetIdx);
                               setSelectedCampaignLevelId(null);
@@ -2526,7 +2989,7 @@ export default function App() {
                           >
                             ← Ch. Préced.
                           </button>
-                          
+
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] font-mono text-neutral-600">
                               Progression : <strong>{solvedCount} / 5</strong>
@@ -2544,7 +3007,10 @@ export default function App() {
                             onClick={() => {
                               playSfx(280, 'sine', 0.1);
                               setSelectedCampaignChapterId(ch.id + 1);
-                              localStorage.setItem('connexions_selected_chapter', (ch.id + 1).toString());
+                              localStorage.setItem(
+                                'connexions_selected_chapter',
+                                (ch.id + 1).toString(),
+                              );
                               const targetIdx = ch.id * 5;
                               setActivePuzzleIndex(targetIdx);
                               setSelectedCampaignLevelId(null);
@@ -2567,7 +3033,7 @@ export default function App() {
               <div className="bg-[#FFFDF4] border-2 border-amber-400 rounded-3xl p-5 w-full shadow-md relative overflow-hidden">
                 {/* Floating shine decoration */}
                 <span className="absolute top-0 right-0 w-24 h-24 bg-amber-400/10 rounded-full blur-xl pointer-events-none" />
-                
+
                 <span className="text-[10px] font-mono font-black uppercase bg-amber-400 text-amber-950 px-3 py-1 rounded-full mb-1.5 inline-block tracking-wider shadow-xs">
                   ⚡ Mode Défi Chronométré ⚡
                 </span>
@@ -2577,12 +3043,15 @@ export default function App() {
                 </h2>
 
                 <p className="text-neutral-500 text-xs mt-1">
-                  Une grille unique, un score à inscrire au Panthéon. Changement quotidien automatique.
+                  Une grille unique, un score à inscrire au Panthéon. Changement quotidien
+                  automatique.
                 </p>
 
                 {/* Ticking Stop Watch */}
                 <div className="flex items-center justify-center gap-2 mt-4 bg-neutral-900 text-neutral-50 py-2.5 px-5 rounded-2xl max-w-xs mx-auto shadow-md">
-                  <Clock className={`w-5 h-5 text-amber-400 ${timerRunning ? 'animate-pulse' : ''}`} />
+                  <Clock
+                    className={`w-5 h-5 text-amber-400 ${timerRunning ? 'animate-pulse' : ''}`}
+                  />
                   <span className="font-mono text-xl font-bold tracking-widest text-[#EAEA10]">
                     {formatTime(timerSeconds)}
                   </span>
@@ -2600,30 +3069,32 @@ export default function App() {
           )}
 
           {/* Active Level Header Board */}
-          {(gameMode !== 'campaign' || (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) && !(gameEnded && resultStatus === 'won') && (
-            <motion.div
-              id="active-level-board"
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="w-full bg-white border border-neutral-300 rounded-3xl p-5 shadow-xs mb-4 text-center md:text-left scroll-mt-6"
-            >
-              <div className="flex flex-col items-center md:items-start">
-                <div className="flex items-center gap-1.5 justify-center md:justify-start">
-                  <span className="text-[10px] font-mono uppercase bg-neutral-900 text-white px-2 py-0.5 rounded-md font-bold tracking-wider">
-                    {gameMode === 'campaign' ? `Chapitre ${puzzle.chapterId}` : 'Défi du jour'}
-                  </span>
-                  {gameMode === 'campaign' && (
-                    <span className="text-[10px] font-mono text-neutral-500 font-bold">
-                      Niveau {puzzle.levelId} : {puzzle.title}
+          {(gameMode !== 'campaign' ||
+            (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) &&
+            !(gameEnded && resultStatus === 'won') && (
+              <motion.div
+                id="active-level-board"
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="w-full bg-white border border-neutral-300 rounded-3xl p-5 shadow-xs mb-4 text-center md:text-left scroll-mt-6"
+              >
+                <div className="flex flex-col items-center md:items-start">
+                  <div className="flex items-center gap-1.5 justify-center md:justify-start">
+                    <span className="text-[10px] font-mono uppercase bg-neutral-900 text-white px-2 py-0.5 rounded-md font-bold tracking-wider">
+                      {gameMode === 'campaign' ? `Chapitre ${puzzle.chapterId}` : 'Défi du jour'}
                     </span>
-                  )}
+                    {gameMode === 'campaign' && (
+                      <span className="text-[10px] font-mono text-neutral-500 font-bold">
+                        Niveau {puzzle.levelId} : {puzzle.title}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="font-serif font-black text-xl text-neutral-900 mt-1 leading-tight">
+                    {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
+                  </h2>
                 </div>
-                <h2 className="font-serif font-black text-xl text-neutral-900 mt-1 leading-tight">
-                  {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
-                </h2>
-              </div>
-            </motion.div>
-          )}
+              </motion.div>
+            )}
 
           {/* Notification / Alert Status Message banner */}
           {!(gameEnded && resultStatus === 'won') && (
@@ -2638,12 +3109,12 @@ export default function App() {
                     !statusMessage.text
                       ? 'bg-[#FAF6F0] border-neutral-300/30'
                       : statusMessage.type === 'error'
-                      ? 'bg-rose-50 border-rose-300/80 shadow-xs ring-1 ring-rose-300/10'
-                      : statusMessage.type === 'success'
-                      ? 'bg-emerald-50 border-emerald-300/80 shadow-xs ring-1 ring-emerald-300/10'
-                      : statusMessage.type === 'warning'
-                      ? 'bg-amber-50 border-amber-300/80 shadow-xs ring-1 ring-amber-400/10 animate-shake'
-                      : 'bg-sky-50 border-sky-200/80 shadow-xs ring-1 ring-sky-350/10'
+                        ? 'bg-rose-50 border-rose-300/80 shadow-xs ring-1 ring-rose-300/10'
+                        : statusMessage.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-300/80 shadow-xs ring-1 ring-emerald-300/10'
+                          : statusMessage.type === 'warning'
+                            ? 'bg-amber-50 border-amber-300/80 shadow-xs ring-1 ring-amber-400/10 animate-shake'
+                            : 'bg-sky-50 border-sky-200/80 shadow-xs ring-1 ring-sky-350/10'
                   }`}
                 >
                   {statusMessage.text ? (
@@ -2651,14 +3122,19 @@ export default function App() {
                       <span className="text-sm">
                         {statusMessage.type === 'error' && '❌'}
                         {statusMessage.type === 'success' && '✅'}
-                        {statusMessage.type === 'warning' && (statusMessage.text.includes("Presque") ? '⚡' : '⚠️')}
+                        {statusMessage.type === 'warning' &&
+                          (statusMessage.text.includes('Presque') ? '⚡' : '⚠️')}
                         {statusMessage.type === 'info' && '💡'}
                       </span>
                       <p
                         className={`text-xs sm:text-sm font-black tracking-wide ${
-                          statusMessage.type === 'error' ? 'text-rose-800' :
-                          statusMessage.type === 'success' ? 'text-emerald-800' :
-                          statusMessage.type === 'warning' ? 'text-amber-950 font-black' : 'text-sky-900'
+                          statusMessage.type === 'error'
+                            ? 'text-rose-800'
+                            : statusMessage.type === 'success'
+                              ? 'text-emerald-800'
+                              : statusMessage.type === 'warning'
+                                ? 'text-amber-950 font-black'
+                                : 'text-sky-900'
                         }`}
                       >
                         {statusMessage.text}
@@ -2675,7 +3151,8 @@ export default function App() {
           )}
 
           {/* Main gameplay area wrapper */}
-          {(gameMode !== 'campaign' || (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) ? (
+          {gameMode !== 'campaign' ||
+          (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null) ? (
             <>
               {/* Solved categories displaying fully solved blocks */}
               {!(gameEnded && resultStatus === 'won') && (
@@ -2712,12 +3189,17 @@ export default function App() {
               {/* 3. Interactive GRID of words OR Challenge Screen */}
               {!gameEnded && solvedCats.length === 3 ? (
                 /* Challenge Screen */
-                <div className={`w-full bg-[#FAF6F0] border rounded-3xl p-6 shadow-sm mb-4 text-center transition-all ${isChallengeShaking ? 'animate-shake border-rose-500 bg-rose-50/70' : 'border-neutral-300'}`}>
-                  <h3 className="text-sm font-bold uppercase tracking-widest text-[#a3cb38] font-mono mb-3">Défi Final !</h3>
+                <div
+                  className={`w-full bg-[#FAF6F0] border rounded-3xl p-6 shadow-sm mb-4 text-center transition-all ${isChallengeShaking ? 'animate-shake border-rose-500 bg-rose-50/70' : 'border-neutral-300'}`}
+                >
+                  <h3 className="text-sm font-bold uppercase tracking-widest text-[#a3cb38] font-mono mb-3">
+                    Défi Final !
+                  </h3>
                   <p className="text-neutral-700 font-sans text-xs sm:text-sm md:text-base font-black leading-relaxed max-w-sm mx-auto mb-6">
-                    Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces 4 derniers mots ?
+                    Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces 4
+                    derniers mots ?
                   </p>
-                  
+
                   {/* Grid showing the 4 remaining words */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-xl mx-auto mb-6">
                     {getActiveWordItems().map((item) => (
@@ -2731,7 +3213,10 @@ export default function App() {
                   </div>
 
                   {/* Text Input Form */}
-                  <form onSubmit={handleSubmitChallengeAnswer} className="w-full max-w-sm mx-auto flex flex-col items-center gap-4">
+                  <form
+                    onSubmit={handleSubmitChallengeAnswer}
+                    className="w-full max-w-sm mx-auto flex flex-col items-center gap-4"
+                  >
                     <input
                       type="text"
                       value={challengeValue}
@@ -2792,9 +3277,11 @@ export default function App() {
                             Niveau Échoué ! 😭
                           </h4>
                           <p className="text-neutral-600 text-[10.5px] sm:text-xs mt-2 max-w-sm px-2 leading-relaxed font-semibold">
-                            Vous avez épuisé vos 4 vies sur cette grille complexe de l'auteur. Les catégories non trouvées restent masquées pour éviter de vous spoiler ! 🤫
+                            Vous avez épuisé vos 4 vies sur cette grille complexe de l'auteur. Les
+                            catégories non trouvées restent masquées pour éviter de vous spoiler !
+                            🤫
                           </p>
-                          
+
                           <div className="flex flex-wrap gap-2 mt-4 justify-center">
                             {gameMode === 'campaign' && (
                               <button
@@ -2848,9 +3335,10 @@ export default function App() {
                                 Le Défi du Jour ⏱️
                               </h4>
                               <p className="text-neutral-600 text-xs sm:text-sm mt-2 max-w-sm px-4 leading-relaxed font-semibold">
-                                Trouvez les connexions thématiques cachées dans la grille le plus vite possible. Dès que vous lancez, le compteur démarre !
+                                Trouvez les connexions thématiques cachées dans la grille le plus
+                                vite possible. Dès que vous lancez, le compteur démarre !
                               </p>
-                              
+
                               <button
                                 onClick={() => {
                                   handleUserGestureAudioTrigger();
@@ -2871,7 +3359,7 @@ export default function App() {
                                 transition={{ type: 'spring', stiffness: 450, damping: 15 }}
                                 className="text-8xl font-serif font-black text-neutral-900 tracking-tighter"
                               >
-                                {dailyCountdown === 0 ? "GO !" : dailyCountdown}
+                                {dailyCountdown === 0 ? 'GO !' : dailyCountdown}
                               </motion.span>
                               <p className="text-[10px] uppercase font-mono tracking-widest text-neutral-400 font-extrabold mt-6">
                                 Le chrono va démarrer...
@@ -2886,7 +3374,9 @@ export default function App() {
                   {/* Selected category elements definition preview */}
                   {selectedWords.length > 0 && (
                     <div className="w-full mt-4 bg-white/70 border border-neutral-300 p-2.5 rounded-xl text-center text-xs text-neutral-500 font-mono">
-                      Sélection : <span className="font-bold text-neutral-800">{selectedWords.join(', ')}</span> ({selectedWords.length}/4)
+                      Sélection :{' '}
+                      <span className="font-bold text-neutral-800">{selectedWords.join(', ')}</span>{' '}
+                      ({selectedWords.length}/4)
                     </div>
                   )}
                 </>
@@ -2931,10 +3421,11 @@ export default function App() {
                       <Award className="w-10 h-10 animate-pulse" />
                     </div>
                     <h3 className="font-serif font-black text-2xl text-neutral-900">
-                      {gameMode === 'campaign' ? "Niveau Réussi ! 🌟" : "Grand Succès ! 🎉"}
+                      {gameMode === 'campaign' ? 'Niveau Réussi ! 🌟' : 'Grand Succès ! 🎉'}
                     </h3>
                     <p className="text-neutral-700 text-xs mt-1.5 max-w-sm font-semibold">
-                      Vous avez trouvé toutes les connexions linguistiques en {guesses.length} tentative(s) !
+                      Vous avez trouvé toutes les connexions linguistiques en {guesses.length}{' '}
+                      tentative(s) !
                     </p>
                     {gameMode === 'campaign' && (
                       <motion.div
@@ -2942,17 +3433,19 @@ export default function App() {
                         transition={{
                           duration: 2,
                           repeat: Infinity,
-                          ease: "easeInOut"
+                          ease: 'easeInOut',
                         }}
                         className="mt-3 bg-amber-50 border border-amber-300 rounded-2xl p-4 w-full flex flex-col items-center shadow-3xs"
                       >
-                        <span className="text-[9px] font-mono text-amber-800 uppercase font-black tracking-widest">Étoiles obtenues</span>
+                        <span className="text-[9px] font-mono text-amber-800 uppercase font-black tracking-widest">
+                          Étoiles obtenues
+                        </span>
                         <div className="flex gap-1 mt-1.5">
                           {[1, 2, 3].map((sIdx) => (
                             <Star
                               key={sIdx}
                               className={`w-6 h-6 ${
-                                sIdx <= (lives === 4 ? 3 : (lives >= 2 ? 2 : 1))
+                                sIdx <= (lives === 4 ? 3 : lives >= 2 ? 2 : 1)
                                   ? 'text-amber-500 fill-amber-500'
                                   : 'text-neutral-200 fill-neutral-100'
                               }`}
@@ -2960,10 +3453,12 @@ export default function App() {
                           ))}
                         </div>
                         <span className="text-[10px] text-neutral-500 font-mono mt-2 font-medium">
-                          ({lives} {lives === 1 ? "vie restante" : "vies restantes"} = {lives === 4 ? "3 étoiles" : (lives >= 2 ? "2 étoiles" : "1 étoile")})
+                          ({lives} {lives === 1 ? 'vie restante' : 'vies restantes'} ={' '}
+                          {lives === 4 ? '3 étoiles' : lives >= 2 ? '2 étoiles' : '1 étoile'})
                         </span>
                         <p className="text-[9.5px] text-amber-850 bg-amber-100/50 rounded-lg px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
-                          ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite complète du chapitre entier.
+                          ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite
+                          complète du chapitre entier.
                         </p>
                         <button
                           onClick={handleShareScoreCopy}
@@ -2979,7 +3474,7 @@ export default function App() {
                         Chrono : {formatTime(timerSeconds)}
                       </div>
                     )}
-   
+
                     {/* Share & Next navigation */}
                     <div className="flex flex-wrap gap-3 mt-6 justify-center w-full">
                       {gameMode === 'campaign' && (
@@ -3014,7 +3509,7 @@ export default function App() {
                           Partager mes résultats
                         </button>
                       )}
-   
+
                       {gameMode === 'campaign' && (
                         <button
                           onClick={() => {
@@ -3024,13 +3519,21 @@ export default function App() {
                               const nextPuzzle = PUZZLES[nextIdx];
                               setActivePuzzleIndex(nextIdx);
                               setSelectedCampaignLevelId(nextPuzzle.id);
-                              localStorage.setItem('connexions_selected_level', nextPuzzle.id.toString());
+                              localStorage.setItem(
+                                'connexions_selected_level',
+                                nextPuzzle.id.toString(),
+                              );
                               if (nextPuzzle.chapterId !== puzzle.chapterId) {
                                 setSelectedCampaignChapterId(nextPuzzle.chapterId);
-                                localStorage.setItem('connexions_selected_chapter', nextPuzzle.chapterId.toString());
+                                localStorage.setItem(
+                                  'connexions_selected_chapter',
+                                  nextPuzzle.chapterId.toString(),
+                                );
                               }
                               setTimeout(() => {
-                                const el = document.getElementById('active-level-board') || document.getElementById('victory-board');
+                                const el =
+                                  document.getElementById('active-level-board') ||
+                                  document.getElementById('victory-board');
                                 if (el) {
                                   el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                                 }
@@ -3130,7 +3633,7 @@ export default function App() {
                     className="py-2 px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-white text-neutral-700 border border-neutral-300 hover:bg-neutral-100 shadow-xs cursor-pointer transition-colors"
                   >
                     <History className="w-3.5 h-3.5" />
-                    {showHistory ? "Masquer" : `Tentatives (${guesses.length})`}
+                    {showHistory ? 'Masquer' : `Tentatives (${guesses.length})`}
                   </button>
 
                   {showHistory && (
@@ -3143,21 +3646,32 @@ export default function App() {
                         Historique des coups :
                       </h4>
                       {guesses.length === 0 ? (
-                        <p className="text-xs text-neutral-400 italic">Aucune tentative sur cette grille.</p>
+                        <p className="text-xs text-neutral-400 italic">
+                          Aucune tentative sur cette grille.
+                        </p>
                       ) : (
                         <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
                           {guesses.map((guess, idx) => (
-                            <div key={idx} className="flex justify-between items-center bg-neutral-100 border border-neutral-200/80 rounded-xl p-2 px-3 text-xs">
-                              <span className="font-serif font-black text-neutral-700 truncate">{guess.join(', ')}</span>
+                            <div
+                              key={idx}
+                              className="flex justify-between items-center bg-neutral-100 border border-neutral-200/80 rounded-xl p-2 px-3 text-xs"
+                            >
+                              <span className="font-serif font-black text-neutral-700 truncate">
+                                {guess.join(', ')}
+                              </span>
                               <div className="flex gap-1 shrink-0 ml-2">
                                 {guess.map((word, wIdx) => {
                                   let diff: any = 'easy';
-                                  puzzle.cats.forEach(c => {
+                                  puzzle.cats.forEach((c) => {
                                     if (c.words.includes(word)) diff = c.difficulty;
                                   });
                                   const s = getDifficultyColorStyles(diff);
                                   return (
-                                    <div key={wIdx} className={`w-2.5 h-2.5 rounded-full ${s.bg}`} title={word} />
+                                    <div
+                                      key={wIdx}
+                                      className={`w-2.5 h-2.5 rounded-full ${s.bg}`}
+                                      title={word}
+                                    />
                                   );
                                 })}
                               </div>
@@ -3173,19 +3687,29 @@ export default function App() {
           ) : selectedCampaignChapterId !== null ? (
             /* Levels Selection placeholder banner when a chapter is chosen but no level has been clicked yet */
             <div className="w-full text-center py-12 px-6 bg-[#EFEFEA]/50 border border-neutral-300 rounded-3xl mt-6 shadow-2xs select-none">
-              <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-xl inline-block shadow-2xs">🖋️</span>
-              <h3 className="font-serif text-lg font-black text-amber-900/85 mt-4">Niveau en Attente...</h3>
+              <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-xl inline-block shadow-2xs">
+                🖋️
+              </span>
+              <h3 className="font-serif text-lg font-black text-amber-900/85 mt-4">
+                Niveau en Attente...
+              </h3>
               <p className="text-xs text-neutral-500 mt-2 max-w-sm mx-auto leading-relaxed">
-                Cliquez sur un des <strong>niveaux</strong> de ce chapitre ci-dessus pour révéler sa grille de mots et commencer à jouer !
+                Cliquez sur un des <strong>niveaux</strong> de ce chapitre ci-dessus pour révéler sa
+                grille de mots et commencer à jouer !
               </p>
             </div>
           ) : (
             /* Chapters Selection placeholder banner when no chapter is chosen */
             <div className="w-full text-center py-12 px-6 bg-[#EFEFEA]/50 border border-neutral-300 rounded-3xl mt-6 shadow-2xs select-none">
-              <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-xl inline-block shadow-2xs">📖</span>
-              <h3 className="font-serif text-lg font-black text-amber-900/85 mt-4">Votre Plume Attend...</h3>
+              <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-xl inline-block shadow-2xs">
+                📖
+              </span>
+              <h3 className="font-serif text-lg font-black text-amber-900/85 mt-4">
+                Votre Plume Attend...
+              </h3>
               <p className="text-xs text-neutral-500 mt-2 max-w-sm mx-auto leading-relaxed">
-                Sélectionnez d'abord un <strong>Chapitre</strong> littéraire ci-dessus pour révéler ses différentes grilles d'expression, puis relevez le défi du premier niveau !
+                Sélectionnez d'abord un <strong>Chapitre</strong> littéraire ci-dessus pour révéler
+                ses différentes grilles d'expression, puis relevez le défi du premier niveau !
               </p>
             </div>
           )}
@@ -3204,33 +3728,43 @@ export default function App() {
               <div className="flex flex-col gap-2">
                 {dailyLeaderboard.map((player, idx) => {
                   return (
-                    <div 
+                    <div
                       key={idx}
                       className={`flex items-center justify-between p-2.5 rounded-xl border ${
-                        player.isUser 
-                          ? 'bg-amber-100 border-amber-400 font-bold' 
+                        player.isUser
+                          ? 'bg-amber-100 border-amber-400 font-bold'
                           : 'bg-white border-neutral-300/80 text-neutral-700'
                       }`}
                     >
                       <div className="flex items-center gap-2">
-                        <span className={`w-6 h-6 rounded-lg text-xs font-mono font-black flex items-center justify-center ${
-                          idx === 0 ? 'bg-yellow-400 text-yellow-950' :
-                          idx === 1 ? 'bg-neutral-300 text-neutral-850' :
-                          idx === 2 ? 'bg-amber-600 text-amber-50' : 'bg-neutral-200 text-neutral-500'
-                        }`}>
+                        <span
+                          className={`w-6 h-6 rounded-lg text-xs font-mono font-black flex items-center justify-center ${
+                            idx === 0
+                              ? 'bg-yellow-400 text-yellow-950'
+                              : idx === 1
+                                ? 'bg-neutral-300 text-neutral-850'
+                                : idx === 2
+                                  ? 'bg-amber-600 text-amber-50'
+                                  : 'bg-neutral-200 text-neutral-500'
+                          }`}
+                        >
                           {idx + 1}
                         </span>
-                        <span className="text-xs truncate max-w-40 font-semibold">{player.name}</span>
+                        <span className="text-xs truncate max-w-40 font-semibold">
+                          {player.name}
+                        </span>
                         {player.isUser && (
                           <span className="bg-neutral-900 text-amber-400 text-[8px] px-1 rounded-sm uppercase tracking-wider font-mono">
                             Vous
                           </span>
                         )}
                       </div>
-                      
+
                       <div className="flex items-center gap-3 text-xs font-mono">
                         <span className="text-neutral-400">({player.guessesCount} essais)</span>
-                        <span className="font-bold text-neutral-800">{formatTime(player.time)}</span>
+                        <span className="font-bold text-neutral-800">
+                          {formatTime(player.time)}
+                        </span>
                       </div>
                     </div>
                   );
@@ -3238,7 +3772,6 @@ export default function App() {
               </div>
             </div>
           )}
-
         </div>
 
         {/* 4. collapsible SIDE DICTIONARY sidebar drawer (Resizable on desktop, responsive slide sheet) */}
@@ -3256,7 +3789,7 @@ export default function App() {
                   <BookOpen className="w-5 h-5 text-amber-600" />
                   <h3 className="font-serif font-black text-lg">Dictionnaire</h3>
                 </div>
-                
+
                 <button
                   onClick={() => setIsSidebarOpen(false)}
                   className="p-1.5 hover:bg-neutral-100 rounded-lg text-neutral-400 hover:text-black transition-colors cursor-pointer"
@@ -3268,44 +3801,55 @@ export default function App() {
 
               <div className="bg-[#FFFDF4] p-2.5 rounded-xl border border-amber-200 mb-4 text-xs text-amber-900">
                 <Info className="w-4 h-4 mr-1 inline-block text-amber-600 shrink-0 align-sub" />
-                <span>Pour vous aider à voir les double-sens linguistiques, lisez ces définitions de 5 à 10 mots.</span>
+                <span>
+                  Pour vous aider à voir les double-sens linguistiques, lisez ces définitions de 5 à
+                  10 mots.
+                </span>
               </div>
 
               {/* Scrollable Definition Cards list */}
               <div className="flex flex-col gap-3.5 max-h-[460px] overflow-y-auto pr-1">
-                {Object.keys(puzzle.definitions).sort((a, b) => a.localeCompare(b, 'fr')).map((word) => {
-                  const definition = puzzle.definitions[word];
-                  const solved = solvedCats.some(catIdx => puzzle.cats[catIdx].words.includes(word));
-                  const selected = selectedWords.includes(word);
+                {Object.keys(puzzle.definitions)
+                  .sort((a, b) => a.localeCompare(b, 'fr'))
+                  .map((word) => {
+                    const definition = puzzle.definitions[word];
+                    const solved = solvedCats.some((catIdx) =>
+                      puzzle.cats[catIdx].words.includes(word),
+                    );
+                    const selected = selectedWords.includes(word);
 
-                  return (
-                    <div 
-                      key={word}
-                      className={`p-3 rounded-2xl border transition-all ${
-                        solved 
-                          ? 'bg-neutral-100/50 border-neutral-200 text-neutral-400 opacity-60' 
-                          : selected
-                          ? 'bg-[#EFEFEA] border-neutral-900 ring-2 ring-neutral-300'
-                          : 'bg-white border-neutral-300 hover:border-neutral-500'
-                      }`}
-                    >
-                      <div className="flex justify-between items-center">
-                        <span className="font-serif font-black text-sm text-neutral-800 break-all">
-                          {word}
-                        </span>
-                        {solved ? (
-                          <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 rounded-sm font-bold uppercase">Résolu</span>
-                        ) : selected ? (
-                          <span className="text-[10px] bg-neutral-900 text-white px-1.5 rounded-sm font-bold">Sélectionné</span>
-                        ) : null}
+                    return (
+                      <div
+                        key={word}
+                        className={`p-3 rounded-2xl border transition-all ${
+                          solved
+                            ? 'bg-neutral-100/50 border-neutral-200 text-neutral-400 opacity-60'
+                            : selected
+                              ? 'bg-[#EFEFEA] border-neutral-900 ring-2 ring-neutral-300'
+                              : 'bg-white border-neutral-300 hover:border-neutral-500'
+                        }`}
+                      >
+                        <div className="flex justify-between items-center">
+                          <span className="font-serif font-black text-sm text-neutral-800 break-all">
+                            {word}
+                          </span>
+                          {solved ? (
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 rounded-sm font-bold uppercase">
+                              Résolu
+                            </span>
+                          ) : selected ? (
+                            <span className="text-[10px] bg-neutral-900 text-white px-1.5 rounded-sm font-bold">
+                              Sélectionné
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <p className="text-xs text-neutral-600 italic mt-1 leading-snug">
+                          {definition}
+                        </p>
                       </div>
-                      
-                      <p className="text-xs text-neutral-600 italic mt-1 leading-snug">
-                        {definition}
-                      </p>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
               </div>
 
               <div className="mt-4 pt-3 border-t border-neutral-200 text-[10px] text-center text-neutral-400 font-mono">
@@ -3314,18 +3858,15 @@ export default function App() {
             </motion.aside>
           )}
         </AnimatePresence>
-
       </div>
 
       {/* 5. Cozy general footer */}
       <footer className="w-full max-w-xl mx-auto px-4 text-center mt-12 pt-6 border-t border-neutral-300/60 text-neutral-500 text-xs">
-        <p className="font-serif text-sm">
-          Fait avec passion pour le sens des mots.
-        </p>
+        <p className="font-serif text-sm">Fait avec passion pour le sens des mots.</p>
         <p className="font-mono text-[9px] mt-1.5 text-neutral-400">
           Chaque chapitre présente un défi ultime plus cornélien que les autres. Gardez patience !
         </p>
-        
+
         <div className="mt-5 flex justify-center gap-3">
           <button
             onClick={() => setShowRules(true)}
@@ -3371,7 +3912,6 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              
               {/* LEFT COLUMN: IDENTITÉ & SAUVEGARDE */}
               <div className="space-y-5">
                 {/* Avatar picker strip */}
@@ -3386,7 +3926,7 @@ export default function App() {
                       { icon: '🎨', title: "L'Artiste" },
                       { icon: '🐸', title: 'Le Gourmet' },
                       { icon: '🎭', title: 'Le Poète' },
-                      { icon: '🥐', title: 'L\'Épicurien' }
+                      { icon: '🥐', title: "L'Épicurien" },
                     ].map((item) => {
                       const isSelected = profile.avatar === item.icon;
                       return (
@@ -3394,7 +3934,7 @@ export default function App() {
                           key={item.icon}
                           onClick={() => {
                             playSfx(420, 'sine', 0.08);
-                            updateProfileAndSave(prev => ({ ...prev, avatar: item.icon }));
+                            updateProfileAndSave((prev) => ({ ...prev, avatar: item.icon }));
                           }}
                           className={`py-3.5 rounded-xl text-xl flex flex-col items-center justify-center border transition-all cursor-pointer ${
                             isSelected
@@ -3434,11 +3974,36 @@ export default function App() {
                   </h3>
                   <div className="space-y-2">
                     {[
-                      { id: 'classic', name: 'Plume Céleste (Classique) 🪶', req: 0, preview: 'text-neutral-850 bg-[#EFEFEA]' },
-                      { id: 'midnight', name: 'Encre de Minuit 🌌', req: 5, preview: 'text-neutral-100 bg-[#2E2E38]' },
-                      { id: 'cafe', name: 'Café Littéraire ☕', req: 15, preview: 'text-[#584020] bg-[#F4EBD0]' },
-                      { id: 'emerald', name: 'Jardin Émeraude 🌿', req: 30, preview: 'text-emerald-100 bg-[#0E3A20]' },
-                      { id: 'royal', name: 'Plume Impériale 🪶', req: 45, preview: 'text-amber-200 bg-[#2A1542]' }
+                      {
+                        id: 'classic',
+                        name: 'Plume Céleste (Classique) 🪶',
+                        req: 0,
+                        preview: 'text-neutral-850 bg-[#EFEFEA]',
+                      },
+                      {
+                        id: 'midnight',
+                        name: 'Encre de Minuit 🌌',
+                        req: 5,
+                        preview: 'text-neutral-100 bg-[#2E2E38]',
+                      },
+                      {
+                        id: 'cafe',
+                        name: 'Café Littéraire ☕',
+                        req: 15,
+                        preview: 'text-[#584020] bg-[#F4EBD0]',
+                      },
+                      {
+                        id: 'emerald',
+                        name: 'Jardin Émeraude 🌿',
+                        req: 30,
+                        preview: 'text-emerald-100 bg-[#0E3A20]',
+                      },
+                      {
+                        id: 'royal',
+                        name: 'Plume Impériale 🪶',
+                        req: 45,
+                        preview: 'text-amber-200 bg-[#2A1542]',
+                      },
                     ].map((skin) => {
                       const isUnlocked = currentTotalStars >= skin.req;
                       const isSel = (profile.selectedSkin || 'classic') === skin.id;
@@ -3449,7 +4014,7 @@ export default function App() {
                           disabled={!isUnlocked}
                           onClick={() => {
                             playSfx(440, 'sine', 0.1);
-                            updateProfileAndSave(prev => ({ ...prev, selectedSkin: skin.id }));
+                            updateProfileAndSave((prev) => ({ ...prev, selectedSkin: skin.id }));
                           }}
                           className={`w-full flex items-center justify-between p-2.5 rounded-xl border transition-all text-xs font-semibold relative overflow-hidden ${
                             isSel
@@ -3459,7 +4024,9 @@ export default function App() {
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             {/* Preview box */}
-                            <span className={`w-5 h-5 rounded-md flex items-center justify-center font-mono text-[9px] font-bold border border-neutral-300 ${skin.preview}`}>
+                            <span
+                              className={`w-5 h-5 rounded-md flex items-center justify-center font-mono text-[9px] font-bold border border-neutral-300 ${skin.preview}`}
+                            >
                               Aa
                             </span>
                             <span className="truncate">{skin.name}</span>
@@ -3468,9 +4035,13 @@ export default function App() {
                           <div className="flex items-center gap-1.5 shrink-0">
                             {isUnlocked ? (
                               isSel ? (
-                                <span className="text-[10px] bg-amber-500 text-neutral-950 font-black px-1.5 py-0.5 rounded-md font-mono uppercase tracking-wider">Actif</span>
+                                <span className="text-[10px] bg-amber-500 text-neutral-950 font-black px-1.5 py-0.5 rounded-md font-mono uppercase tracking-wider">
+                                  Actif
+                                </span>
                               ) : (
-                                <span className="text-[10px] bg-neutral-150 text-neutral-600 px-1.5 py-0.5 rounded-md font-mono uppercase tracking-wider">Choisir</span>
+                                <span className="text-[10px] bg-neutral-150 text-neutral-600 px-1.5 py-0.5 rounded-md font-mono uppercase tracking-wider">
+                                  Choisir
+                                </span>
                               )
                             ) : (
                               <span className="text-[9.5px] text-amber-700 font-mono font-bold flex items-center gap-1">
@@ -3490,11 +4061,13 @@ export default function App() {
                     <Lock className="w-3.5 h-3.5 text-amber-600" />
                     <span>Statut de sauvegarde :</span>
                   </h3>
-                  
+
                   {!currentUser ? (
                     <div>
                       <p className="text-[11px] text-neutral-700 leading-relaxed mb-3">
-                        ⚠️ Mode <strong>Invité</strong> actif. Vos progrès seront perdus à la fermeture du navigateur. Créez un compte gratuit pour sécuriser vos chapitres !
+                        ⚠️ Mode <strong>Invité</strong> actif. Vos progrès seront perdus à la
+                        fermeture du navigateur. Créez un compte gratuit pour sécuriser vos
+                        chapitres !
                       </p>
                       <button
                         onClick={() => {
@@ -3506,19 +4079,26 @@ export default function App() {
                       >
                         <LogIn className="w-4 h-4" />
                         <span>Se connecter / S'inscrire</span>
-                       </button>
+                      </button>
                     </div>
                   ) : (
                     <div>
                       <p className="text-[11px] text-emerald-800 leading-relaxed mb-3 flex items-start gap-1.5">
                         <Check className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-                        <span>Synchronisé en ligne : <strong className="break-all">{currentUser.email}</strong>. Vos chapitres et succès sont protégés !</span>
+                        <span>
+                          Synchronisé en ligne :{' '}
+                          <strong className="break-all">{currentUser.email}</strong>. Vos chapitres
+                          et succès sont protégés !
+                        </span>
                       </p>
                       <button
                         onClick={() => {
                           playSfx(380, 'sine', 0.1);
                           signOut(auth).then(() => {
-                            setStatusMessage({ text: 'Déconnexion effectuée. Mode invité actif.', type: 'info' });
+                            setStatusMessage({
+                              text: 'Déconnexion effectuée. Mode invité actif.',
+                              type: 'info',
+                            });
                             setShowProfile(false);
                           });
                         }}
@@ -3579,11 +4159,14 @@ export default function App() {
                 <div className="bg-neutral-100/60 border border-neutral-200/80 p-4 rounded-2xl">
                   <div className="flex justify-between text-xs font-mono font-black text-neutral-600 mb-1.5 uppercase tracking-wide">
                     <span>Aventure Littéraire</span>
-                    <span>{profile.completedIds.length} / 25 résolus ({Math.round((profile.completedIds.length / 25) * 100)}%)</span>
+                    <span>
+                      {profile.completedIds.length} / 25 résolus (
+                      {Math.round((profile.completedIds.length / 25) * 100)}%)
+                    </span>
                   </div>
                   <div className="w-full bg-neutral-200 h-2.5 rounded-full overflow-hidden border border-neutral-300/30">
-                    <div 
-                      className="bg-neutral-800 h-full rounded-full transition-all duration-500" 
+                    <div
+                      className="bg-neutral-800 h-full rounded-full transition-all duration-500"
                       style={{ width: `${(profile.completedIds.length / 25) * 100}%` }}
                     />
                   </div>
@@ -3599,28 +4182,28 @@ export default function App() {
                       {
                         title: 'Le Flâneur Initié 🎖️',
                         desc: 'Résoudre avec brio votre tout premier casse-tête de mot.',
-                        earned: profile.completedIds.length >= 1
+                        earned: profile.completedIds.length >= 1,
                       },
                       {
                         title: "L'Érudit de Salon 📚",
                         desc: 'Résoudre au moins 5 grilles de la campagne.',
-                        earned: profile.completedIds.length >= 5
+                        earned: profile.completedIds.length >= 5,
                       },
                       {
                         title: "L'Ébéniste Parfait 💯",
                         desc: 'Résoudre un niveau entier de la campagne sans faire la moindre fausse tentative.',
-                        earned: profile.perfectGrids.length >= 1
+                        earned: profile.perfectGrids.length >= 1,
                       },
                       {
-                        title: 'L\'Astronome Diurne ⚡',
+                        title: "L'Astronome Diurne ⚡",
                         desc: 'Valider avec succès au moins 1 Défi du Jour.',
-                        earned: profile.lastPlayedDate !== ''
+                        earned: profile.lastPlayedDate !== '',
                       },
                       {
-                        title: 'L\'Immortel de la Plume 👑',
-                        desc: 'Résoudre l\'intégralité des 25 grilles de la campagne de mots !',
-                        earned: profile.completedIds.length === 25
-                      }
+                        title: "L'Immortel de la Plume 👑",
+                        desc: "Résoudre l'intégralité des 25 grilles de la campagne de mots !",
+                        earned: profile.completedIds.length === 25,
+                      },
                     ].map((badge, badgeIndex) => (
                       <div
                         key={badgeIndex}
@@ -3630,12 +4213,14 @@ export default function App() {
                             : 'bg-neutral-100/60 border-neutral-205 opacity-45'
                         }`}
                       >
-                        <div className="text-xl shrink-0">
-                          {badge.earned ? '🏆' : '🔒'}
-                        </div>
+                        <div className="text-xl shrink-0">{badge.earned ? '🏆' : '🔒'}</div>
                         <div className="text-left min-w-0">
-                          <h4 className="text-[11px] font-black text-neutral-800 leading-tight">{badge.title}</h4>
-                          <p className="text-[9px] text-neutral-500 mt-0.5 leading-normal line-clamp-1">{badge.desc}</p>
+                          <h4 className="text-[11px] font-black text-neutral-800 leading-tight">
+                            {badge.title}
+                          </h4>
+                          <p className="text-[9px] text-neutral-500 mt-0.5 leading-normal line-clamp-1">
+                            {badge.desc}
+                          </p>
                         </div>
                       </div>
                     ))}
@@ -3650,15 +4235,22 @@ export default function App() {
                   <div className="flex flex-col gap-1.5 font-mono text-[10px] text-left">
                     {[4, 5, 6, 7, 8].map((count) => {
                       const val = profile.attemptsDistribution[count] || 0;
-                      const maxVal = Math.max(...(Object.values(profile.attemptsDistribution) as number[]), 1);
+                      const maxVal = Math.max(
+                        ...(Object.values(profile.attemptsDistribution) as number[]),
+                        1,
+                      );
                       const pct = Math.round((val / maxVal) * 100);
 
                       return (
                         <div key={count} className="flex items-center gap-2">
-                          <span className="w-4 text-center text-neutral-500 font-bold">{count}</span>
+                          <span className="w-4 text-center text-neutral-500 font-bold">
+                            {count}
+                          </span>
                           <div className="flex-1 h-4 bg-[#EFEFEA] rounded-md overflow-hidden relative border border-transparent">
-                            <span className="absolute left-2 top-0 text-[8px] text-neutral-400 font-bold uppercase">essais</span>
-                            <div 
+                            <span className="absolute left-2 top-0 text-[8px] text-neutral-400 font-bold uppercase">
+                              essais
+                            </span>
+                            <div
                               className="bg-neutral-800 h-full transition-all duration-300 flex items-center justify-end pr-1.5 text-[9px] font-black text-white"
                               style={{ width: `${Math.max(12, pct)}%` }}
                             >
@@ -3671,7 +4263,6 @@ export default function App() {
                   </div>
                 </div>
               </div>
-
             </div>
 
             <button
@@ -3687,12 +4278,12 @@ export default function App() {
       {/* 6. Comment Jouer Modal */}
       {showRules && (
         <div className="fixed inset-0 bg-neutral-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <motion.div 
+          <motion.div
             initial={{ scale: 0.94, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             className="bg-[#faf9f5] border border-neutral-300 rounded-3xl p-6 w-full max-w-md shadow-2xl relative"
           >
-            <button 
+            <button
               onClick={() => setShowRules(false)}
               className="absolute top-4 right-4 p-1.5 rounded-full hover:bg-neutral-200/85 text-neutral-500 hover:text-neutral-900 transition-colors cursor-pointer"
             >
@@ -3702,9 +4293,10 @@ export default function App() {
             <h2 className="font-serif text-2xl font-black text-neutral-900 pr-8">
               Comment jouer ?
             </h2>
-            
+
             <p className="text-neutral-600 text-xs mt-3 leading-relaxed">
-              Le but est d'unir les 16 mots de la grille en 4 groupes distincts de 4 mots partageant un rapport ou concept thématique caché (ex: Synonymes, mots composés, ustensiles).
+              Le but est d'unir les 16 mots de la grille en 4 groupes distincts de 4 mots partageant
+              un rapport ou concept thématique caché (ex: Synonymes, mots composés, ustensiles).
             </p>
 
             <div className="flex flex-col gap-2.5 mt-4">
@@ -3732,10 +4324,18 @@ export default function App() {
             </div>
 
             <ol className="list-decimal list-inside text-xs text-neutral-600 space-y-2 mt-5 border-t border-neutral-300/60 pt-4 leading-normal">
-              <li>Appuyez sur <strong>4 mots</strong> pour les mettre en surbrillance.</li>
-              <li>Validez avec le gros bouton <strong>Soumettre</strong>.</li>
-              <li>Vous disposez de <strong>4 chances</strong> pour l'ensemble du niveau.</li>
-              <li>Utilisez <strong>le dictionnaire</strong> sur le coté pour comprendre les mots !</li>
+              <li>
+                Appuyez sur <strong>4 mots</strong> pour les mettre en surbrillance.
+              </li>
+              <li>
+                Validez avec le gros bouton <strong>Soumettre</strong>.
+              </li>
+              <li>
+                Vous disposez de <strong>4 chances</strong> pour l'ensemble du niveau.
+              </li>
+              <li>
+                Utilisez <strong>le dictionnaire</strong> sur le coté pour comprendre les mots !
+              </li>
             </ol>
 
             <button
@@ -3750,12 +4350,12 @@ export default function App() {
       {/* 5.6 Authenticate Modal (Connexion / Inscription) */}
       {showAuthModal && (
         <div className="fixed inset-0 bg-neutral-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <motion.div 
+          <motion.div
             initial={{ scale: 0.94, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             className="bg-[#faf9f5] border border-neutral-300 rounded-3xl p-6 w-full max-w-md shadow-2xl relative"
           >
-            <button 
+            <button
               onClick={() => {
                 setShowAuthModal(false);
                 setAuthError(null);
@@ -3887,7 +4487,7 @@ export default function App() {
                 ) : (
                   <>
                     <Lock className="w-4 h-4" />
-                    <span>{authTab === 'login' ? 'S\'identifier' : 'Créer mon compte'}</span>
+                    <span>{authTab === 'login' ? "S'identifier" : 'Créer mon compte'}</span>
                   </>
                 )}
               </button>
@@ -3895,7 +4495,9 @@ export default function App() {
 
             <div className="relative my-4 flex py-1 items-center">
               <div className="flex-grow border-t border-neutral-300/65"></div>
-              <span className="flex-shrink mx-3 text-[10px] font-mono tracking-wider text-neutral-400 uppercase font-semibold">ou</span>
+              <span className="flex-shrink mx-3 text-[10px] font-mono tracking-wider text-neutral-400 uppercase font-semibold">
+                ou
+              </span>
               <div className="flex-grow border-t border-neutral-300/65"></div>
             </div>
 
@@ -3906,10 +4508,22 @@ export default function App() {
               className="w-full py-2.5 bg-white border border-neutral-300 hover:bg-neutral-50 hover:border-neutral-400 text-neutral-800 rounded-full font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
             >
               <svg className="w-4 h-4 mr-1" viewBox="0 0 24 24" fill="none">
-                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l3.18-2.47c-.23-.66-.35-1.37-.35-2.11c0-.74.12-1.45.35-2.11V7.06z" fill="#FBBC05"/>
-                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.16l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+                <path
+                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  fill="#4285F4"
+                />
+                <path
+                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  fill="#34A853"
+                />
+                <path
+                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l3.18-2.47c-.23-.66-.35-1.37-.35-2.11c0-.74.12-1.45.35-2.11V7.06z"
+                  fill="#FBBC05"
+                />
+                <path
+                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.16l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                  fill="#EA4335"
+                />
               </svg>
               <span>Se connecter avec Google</span>
             </button>
@@ -3921,7 +4535,10 @@ export default function App() {
                   playSfx(380, 'sine', 0.08);
                   setShowAuthModal(false);
                   setAuthError(null);
-                  setStatusMessage({ text: 'Mode invité conservé. Votre progression expirera à la fermeture du navigateur.', type: 'info' });
+                  setStatusMessage({
+                    text: 'Mode invité conservé. Votre progression expirera à la fermeture du navigateur.',
+                    type: 'info',
+                  });
                 }}
                 className="text-xs text-neutral-500 hover:text-neutral-930 underline cursor-pointer"
               >
