@@ -1,9 +1,28 @@
 @import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@700&family=Inter:wght@400;500;600;700&display=swap');
 @import 'tailwindcss';
 
 @theme {
   --font-serif: 'Lora', Georgia, serif;
   --font-sans: 'Plus Jakarta Sans', 'Inter', sans-serif;
+
+  /* New dark/geometric art direction tokens (rolling out screen by screen) */
+  --font-display: 'Space Grotesk', sans-serif;
+  --font-ui: 'Inter', sans-serif;
+
+  --color-noir-bg: #111111;
+  --color-noir-surface: #222222;
+  --color-noir-border: #3a3a3a;
+  --color-noir-text: #fafaf7;
+  --color-noir-muted: #8a8a8a;
+  --color-noir-orange: #ff5c39;
+  --color-noir-green: #2ce8b5;
+  --color-noir-blue: #5b7cfa;
+  --color-noir-purple: #8b5cf6;
+
+  /* Severity ramp for the remaining-chances meter (green -> yellow -> orange -> red) */
+  --color-noir-yellow: #ffd60a;
+  --color-noir-red: #ff3b30;
 }
 
 body {
@@ -30,6 +49,71 @@ body {
 
 .animate-shake {
   animation: shake 0.4s ease-in-out;
+}
+
+/* Ambient zone backgrounds: each of the 3 main screens is its own clearly-delimited
+   frame with a slow, subtle drifting gradient contained inside its own borders. */
+@keyframes drift {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+.zone-grid,
+.zone-chapters,
+.zone-chapter-detail {
+  border-radius: 14px;
+  border: 1px solid #2a2a2a;
+  padding: 18px;
+  overflow: hidden;
+  background-size: 300% 300%;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-name: drift;
+}
+
+.zone-grid {
+  animation-duration: 14s;
+}
+
+.zone-chapters {
+  /* Overview screen, not tied to a single chapter: always the same calm green */
+  background-image: linear-gradient(120deg, #0c1913, #10231c, #0c1913, #081410);
+  animation-duration: 16s;
+}
+
+.zone-chapter-detail {
+  animation-duration: 18s;
+}
+
+/* Per-chapter mood, cycling every 4 chapters, applied to .zone-grid / .zone-chapter-detail */
+.mood-orange {
+  background-image: linear-gradient(120deg, #1c120b, #2a1710, #1c120b, #150c06);
+}
+
+.mood-green {
+  background-image: linear-gradient(120deg, #0c1913, #10231c, #0c1913, #081410);
+}
+
+.mood-blue {
+  background-image: linear-gradient(120deg, #0b1020, #16244a, #0b1020, #070a16);
+}
+
+.mood-purple {
+  background-image: linear-gradient(120deg, #130b21, #1c1030, #130b21, #0e0819);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zone-grid,
+  .zone-chapters,
+  .zone-chapter-detail {
+    animation: none;
+    background-position: 50% 50%;
+  }
 }
 
 /* Custom styles for grid elements to match NYT tactile sensation */

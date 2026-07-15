@@ -33,6 +33,7 @@ import {
 import confetti from 'canvas-confetti';
 import { PUZZLES } from './puzzles';
 import { Puzzle, WordItem, GameHistoryState } from './types';
+import { useAmbientMusic, ChapterAmbiencePreset } from './useAmbientMusic';
 
 // Firebase authentication and firestore imports
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
@@ -80,6 +81,20 @@ const CHAPTERS = [
     range: [21, 25],
   },
 ];
+
+// One ambience mood per chapter accent (cycling every 4 chapters, same order as
+// getChapterMoodClass/getChapterAccent): close & clear -> warm -> airy -> distant & floating.
+const CHAPTER_AMBIENCE_PRESETS: ChapterAmbiencePreset[] = [
+  { roomSize: 0.25, wet: 0.25, filterFrequency: 8000, volumeDb: -30 }, // Fondations: présent, clair
+  { roomSize: 0.45, wet: 0.35, filterFrequency: 4500, volumeDb: -30 }, // Délices & Terroir: chaud, feutré
+  { roomSize: 0.6, wet: 0.45, filterFrequency: 6000, volumeDb: -30 }, // Art, Jeux & Voyage: aérien
+  { roomSize: 0.85, wet: 0.65, filterFrequency: 2000, volumeDb: -34 }, // Sciences & Cosmos: flottant, lointain
+];
+
+const getChapterAmbiencePreset = (chapterId: number | null | undefined): ChapterAmbiencePreset => {
+  const idx = chapterId ? (chapterId - 1) % CHAPTER_AMBIENCE_PRESETS.length : 0;
+  return CHAPTER_AMBIENCE_PRESETS[idx];
+};
 
 const normalizeText = (text: string): string => {
   return text
@@ -1148,14 +1163,15 @@ export default function App() {
         ? 'bg-[#EAB308] text-[#2A1542] border-transparent scale-95 shadow-sm font-bold'
         : 'bg-[#2A1542] text-amber-200 border-[#422566] hover:bg-[#381c57] active:scale-95 shadow-2xs';
     } else {
-      // Classic
+      // Classic (new dark/geometric direction) - selection color follows the active chapter's mood
+      const accent = getChapterAccent(puzzle.chapterId);
       base = isSelectedCell
-        ? 'bg-[#5A5954] text-white border-transparent scale-95 shadow-sm'
-        : 'bg-[#EFEFEA] text-neutral-850 border-transparent hover:bg-[#E5E5DF] active:scale-95 shadow-xs';
+        ? `${accent.bg} ${accent.textOn} border-transparent scale-95 font-bold`
+        : 'bg-noir-surface text-noir-text font-bold border-noir-border hover:border-noir-muted active:scale-95';
     }
 
     if (isShakingCell) {
-      base = 'animate-shake border-rose-500 bg-rose-50 text-rose-900 shadow-none';
+      base = 'animate-shake border-rose-500 bg-rose-500/10 text-rose-400 font-bold';
     }
 
     return base;
@@ -1248,6 +1264,9 @@ export default function App() {
   // --- Last Category Challenge States ---
   const [challengeValue, setChallengeValue] = useState<string>('');
   const [isChallengeShaking, setIsChallengeShaking] = useState<boolean>(false);
+
+  // --- Home Gate Screen (new dark/geometric art direction, rolled out screen by screen) ---
+  const [showHomeGate, setShowHomeGate] = useState<boolean>(true);
 
   // --- Sidebar & UI Panel States ---
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
@@ -1479,6 +1498,29 @@ export default function App() {
     }
     return () => stopAmbientMusic();
   }, [musicEnabled]);
+
+  // Chapter-mood ambience (Tone.js): a distinct sub-layer that takes over from the general
+  // lounge loop while browsing chapters/levels, and hands back control when leaving.
+  const chapterAmbience = useAmbientMusic();
+  useEffect(() => {
+    const shouldPlayChapterAmbience =
+      musicEnabled && gameMode === 'campaign' && selectedCampaignLevelId === null;
+
+    if (shouldPlayChapterAmbience) {
+      stopAmbientMusic();
+      chapterAmbience
+        .start()
+        .then(() =>
+          chapterAmbience.setAmbience(getChapterAmbiencePreset(selectedCampaignChapterId)),
+        )
+        .catch(() => {});
+    } else {
+      chapterAmbience.stop();
+      if (musicEnabled) {
+        startAmbientMusic();
+      }
+    }
+  }, [musicEnabled, gameMode, selectedCampaignChapterId, selectedCampaignLevelId]);
 
   // Try to play or update music context on user click input
   const handleUserGestureAudioTrigger = () => {
@@ -2160,16 +2202,37 @@ export default function App() {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
+  // Each chapter gets a consistent color mood (orange/green/blue/purple, cycling every 4
+  // chapters) applied to its ambient zone backgrounds, matching its card accent.
+  const getChapterMoodClass = (chapterId: number | null | undefined): string => {
+    const moods = ['mood-orange', 'mood-green', 'mood-blue', 'mood-purple'];
+    if (!chapterId) return moods[0];
+    return moods[(chapterId - 1) % moods.length];
+  };
+
+  // Same per-chapter accent as getChapterMoodClass, as Tailwind classes for
+  // foreground elements (selected cells, chapter badge) rather than zone backgrounds.
+  const getChapterAccent = (chapterId: number | null | undefined) => {
+    const accents = [
+      { bg: 'bg-noir-orange', text: 'text-noir-orange', textOn: 'text-noir-bg' },
+      { bg: 'bg-noir-green', text: 'text-noir-green', textOn: 'text-noir-bg' },
+      { bg: 'bg-noir-blue', text: 'text-noir-blue', textOn: 'text-noir-text' },
+      { bg: 'bg-noir-purple', text: 'text-noir-purple', textOn: 'text-noir-text' },
+    ];
+    const idx = chapterId ? (chapterId - 1) % accents.length : 0;
+    return accents[idx];
+  };
+
   const getDifficultyColorStyles = (diff: 'easy' | 'medium' | 'hard' | 'tricky') => {
     switch (diff) {
       case 'easy':
-        return { bg: 'bg-[#f4d03f]', border: 'border-[#ebd15f]/20', text: 'text-[#332f1b]' }; // NYT Yellow
+        return { bg: 'bg-noir-orange', border: 'border-noir-orange', text: 'text-noir-bg' };
       case 'medium':
-        return { bg: 'bg-[#a3cb38]', border: 'border-[#94b651]/20', text: 'text-[#1d3004]' }; // NYT Green
+        return { bg: 'bg-noir-green', border: 'border-noir-green', text: 'text-noir-bg' };
       case 'hard':
-        return { bg: 'bg-[#7ebfec]', border: 'border-[#adcbe0]/20', text: 'text-[#112f44]' }; // NYT Blue
+        return { bg: 'bg-noir-blue', border: 'border-noir-blue', text: 'text-noir-text' };
       case 'tricky':
-        return { bg: 'bg-[#ba8cef]', border: 'border-[#cca7e5]/20', text: 'text-[#32164a]' }; // NYT Purple
+        return { bg: 'bg-noir-purple', border: 'border-noir-purple', text: 'text-noir-text' };
     }
   };
 
@@ -2280,6 +2343,63 @@ export default function App() {
       });
   };
 
+  const enterGame = (mode: 'campaign' | 'daily') => {
+    playSfx(320, 'sine', 0.12);
+    setGameMode(mode);
+    setShowHomeGate(false);
+  };
+
+  if (showHomeGate) {
+    return (
+      <div className="min-h-screen bg-noir-bg text-noir-text flex flex-col items-center justify-center px-6 font-ui">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: 'easeOut' }}
+          className="w-full max-w-sm flex flex-col items-center text-center"
+        >
+          <div className="flex items-center gap-1.5 mb-3">
+            <span className="w-2.5 h-2.5 rounded-sm bg-noir-orange" />
+            <span className="w-2.5 h-2.5 rounded-sm bg-noir-green" />
+            <span className="w-2.5 h-2.5 rounded-sm bg-noir-blue" />
+            <span className="w-2.5 h-2.5 rounded-sm bg-noir-purple" />
+          </div>
+
+          <h1 className="font-display font-bold text-5xl sm:text-6xl tracking-tight text-noir-text">
+            CONNEXIONS
+          </h1>
+          <p className="font-ui font-normal text-sm text-noir-muted mt-3 mb-10">
+            Trouvez les 4 groupes de mots cachés dans la grille.
+          </p>
+
+          <button
+            onClick={() => enterGame('campaign')}
+            className="w-full py-4 rounded-lg bg-noir-orange text-noir-bg font-ui font-bold text-sm uppercase tracking-wide transition-transform active:scale-95 cursor-pointer shadow-lg shadow-noir-orange/20"
+          >
+            Jouer
+          </button>
+
+          <div className="w-full flex gap-3 mt-3">
+            <button
+              onClick={() => enterGame('campaign')}
+              className="flex-1 py-3.5 rounded-lg bg-noir-surface border border-noir-border text-noir-text font-ui font-bold text-xs uppercase tracking-wide flex items-center justify-center gap-1.5 transition-colors hover:bg-noir-border active:scale-95 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Campagne
+            </button>
+            <button
+              onClick={() => enterGame('daily')}
+              className="flex-1 py-3.5 rounded-lg bg-noir-surface border border-noir-border text-noir-text font-ui font-bold text-xs uppercase tracking-wide flex items-center justify-center gap-1.5 transition-colors hover:bg-noir-border active:scale-95 cursor-pointer"
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              Défi du jour
+            </button>
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F6F5F0] text-neutral-900 pb-16 flex flex-col items-center">
       {/* 1. Global Navigation Bar Header (Polished French Modern styling) */}
@@ -2287,7 +2407,14 @@ export default function App() {
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
           {/* Logo brand & profile */}
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-start">
-            <div className="flex items-center gap-2">
+            <div
+              className="flex items-center gap-2 cursor-pointer"
+              onClick={() => {
+                playSfx(280, 'sine', 0.1);
+                setShowHomeGate(true);
+              }}
+              title="Retour à l'écran titre"
+            >
               <div className="bg-neutral-900 text-amber-300 p-1.5 rounded-lg shadow-xs">
                 <Sparkles className="w-5 h-5" />
               </div>
@@ -2430,9 +2557,9 @@ export default function App() {
       </nav>
 
       {/* 2. Main content block - flex layout supporting the side dictionary nicely */}
-      <div className="w-full max-w-6xl mx-auto px-4 mt-6 flex flex-col lg:flex-row gap-8 items-start relative justify-center">
+      <div className="w-full max-w-[100rem] mx-auto px-4 mt-6 flex flex-col lg:flex-row gap-8 items-start relative justify-center">
         {/* Play game section */}
-        <div className="w-full lg:max-w-xl xl:max-w-2xl mx-auto flex flex-col items-center">
+        <div className="w-full lg:max-w-4xl xl:max-w-6xl mx-auto flex flex-col items-center bg-[#0A0A0A] rounded-2xl p-4 sm:p-6">
           {/* Mode Switch Pills */}
           <div className="bg-[#E5E4DE] p-1 rounded-2xl flex w-full max-w-sm mb-6 border border-neutral-300/70 shadow-xs">
             <button
@@ -2686,30 +2813,30 @@ export default function App() {
                 </motion.div>
               ) : selectedCampaignChapterId === null ? (
                 /* 1. CHAPTERS SELECTION DASHBOARD */
-                <div className="w-full flex flex-col items-center animate-fadeIn">
-                  <div className="bg-[#EFEFEA] border border-neutral-300 rounded-3xl p-5 w-full shadow-sm text-center mb-6 relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-4">
+                <div className="zone-chapters w-full flex flex-col items-center animate-fadeIn font-ui">
+                  <div className="bg-noir-surface border border-noir-border rounded-lg p-5 w-full shadow-sm text-center mb-6 relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-4">
                     <div className="text-center md:text-left">
-                      <span className="text-[10px] font-mono uppercase bg-neutral-900 text-white px-2.5 py-0.5 rounded-md font-bold mb-1.5 inline-block tracking-wider">
+                      <span className="text-[10px] font-ui uppercase bg-noir-orange text-noir-bg px-2.5 py-0.5 rounded-md font-bold mb-1.5 inline-block tracking-wider">
                         La Campagne Littéraire
                       </span>
-                      <h2 className="font-serif font-black text-2xl text-neutral-900 mt-1">
+                      <h2 className="font-display font-bold text-2xl text-noir-text mt-1">
                         Choisissez votre Chapitre
                       </h2>
-                      <p className="text-neutral-600 text-xs mt-1 max-w-sm mx-auto">
+                      <p className="text-noir-muted text-xs mt-1 max-w-sm mx-auto">
                         Parcourez 5 chapitres thématiques de difficulté croissante. Réussissez
                         chaque niveau pour débloquer le suivant !
                       </p>
                     </div>
 
                     {/* Total Stars Counter */}
-                    <div className="flex items-center gap-2 bg-amber-100 border border-amber-300 px-4 py-2.5 rounded-2xl shadow-3xs shrink-0 font-bold select-none hover:scale-102 transition-all">
-                      <Star className="w-5 h-5 text-amber-500 fill-amber-500 animate-pulse" />
-                      <div className="text-left font-mono">
-                        <span className="text-lg font-black text-amber-900">
+                    <div className="flex items-center gap-2 bg-noir-bg border border-noir-border px-4 py-2.5 rounded-lg shrink-0 font-bold select-none hover:scale-102 transition-all">
+                      <Star className="w-5 h-5 text-noir-orange fill-noir-orange animate-pulse" />
+                      <div className="text-left font-ui">
+                        <span className="text-lg font-bold text-noir-text">
                           {currentTotalStars}
                         </span>
-                        <span className="text-xs text-neutral-500"> / 75 🌟</span>
-                        <div className="text-[8px] uppercase font-mono tracking-widest text-[#B25E00] font-extrabold leading-none mt-0.5">
+                        <span className="text-xs text-noir-muted"> / 75 🌟</span>
+                        <div className="text-[8px] uppercase font-ui tracking-widest text-noir-orange font-bold leading-none mt-0.5">
                           Étoiles totales
                         </div>
                       </div>
@@ -2736,6 +2863,35 @@ export default function App() {
                       const chIcons = ['📚', '🍇', '🎨', '🌌', '👑'];
                       const currentEmoji = chIcons[ch.id - 1] || '📖';
 
+                      // Accent color cycles through the 4 category accents per chapter
+                      const chapterAccents = [
+                        {
+                          text: 'text-noir-orange',
+                          bg: 'bg-noir-orange',
+                          tint: 'bg-noir-orange/15',
+                          border: 'hover:border-noir-orange',
+                        },
+                        {
+                          text: 'text-noir-green',
+                          bg: 'bg-noir-green',
+                          tint: 'bg-noir-green/15',
+                          border: 'hover:border-noir-green',
+                        },
+                        {
+                          text: 'text-noir-blue',
+                          bg: 'bg-noir-blue',
+                          tint: 'bg-noir-blue/15',
+                          border: 'hover:border-noir-blue',
+                        },
+                        {
+                          text: 'text-noir-purple',
+                          bg: 'bg-noir-purple',
+                          tint: 'bg-noir-purple/15',
+                          border: 'hover:border-noir-purple',
+                        },
+                      ];
+                      const accent = chapterAccents[(ch.id - 1) % chapterAccents.length];
+
                       return (
                         <div
                           key={ch.id}
@@ -2744,21 +2900,23 @@ export default function App() {
                             setSelectedCampaignChapterId(ch.id);
                             localStorage.setItem('connexions_selected_chapter', ch.id.toString());
                           }}
-                          className="bg-[#faf9f5] hover:bg-[#FAF6EE] border-2 border-neutral-300 hover:border-neutral-450 rounded-3xl p-5 text-left transition-all duration-200 cursor-pointer shadow-2xs group hover:shadow-md hover:-translate-y-0.5 flex flex-col justify-between"
+                          className={`bg-noir-surface border border-noir-border ${accent.border} rounded-lg p-5 text-left transition-all duration-200 cursor-pointer group hover:-translate-y-0.5 flex flex-col justify-between`}
                         >
                           <div>
                             <div className="flex items-start gap-4">
-                              <span className="text-3xl p-3 bg-neutral-100 rounded-2xl group-hover:bg-amber-100/50 transition-colors shrink-0">
+                              <span
+                                className={`text-3xl p-3 ${accent.tint} rounded-lg transition-colors shrink-0`}
+                              >
                                 {currentEmoji}
                               </span>
                               <div className="min-w-0">
-                                <span className="text-[10px] uppercase font-mono text-neutral-400 font-bold tracking-widest">
+                                <span className="text-[10px] uppercase font-ui text-noir-muted font-bold tracking-widest">
                                   Chapitre {ch.id}
                                 </span>
-                                <h3 className="font-serif text-base font-black text-neutral-900 group-hover:text-amber-900 transition-colors leading-tight mt-0.5">
+                                <h3 className="font-display text-base font-bold text-noir-text transition-colors leading-tight mt-0.5">
                                   {ch.name.split(' : ')[1]}
                                 </h3>
-                                <p className="text-[11px] text-neutral-500 mt-1 line-clamp-2 leading-relaxed">
+                                <p className="text-[11px] text-noir-muted mt-1 line-clamp-2 leading-relaxed">
                                   {ch.description}
                                 </p>
                               </div>
@@ -2766,26 +2924,28 @@ export default function App() {
                           </div>
 
                           {/* Progression Status Bar */}
-                          <div className="mt-5 pt-4 border-t border-neutral-200/60">
-                            <div className="flex justify-between items-center text-[10px] font-mono mb-1.5 font-bold text-neutral-500">
+                          <div className="mt-5 pt-4 border-t border-noir-border">
+                            <div className="flex justify-between items-center text-[10px] font-ui mb-1.5 font-bold text-noir-muted">
                               <span>Progression :</span>
                               <span
                                 className={
-                                  isChapterCompleted ? 'text-emerald-600' : 'text-neutral-700'
+                                  isChapterCompleted ? 'text-noir-green' : 'text-noir-text'
                                 }
                               >
                                 {solvedCount} / 5 résolus {isChapterCompleted ? '🏆' : ''}
                               </span>
                             </div>
-                            <div className="w-full bg-neutral-200 h-1.5 rounded-full overflow-hidden">
+                            <div className="w-full bg-noir-bg h-1.5 rounded-full overflow-hidden">
                               <div
-                                className={`h-full rounded-full transition-all duration-500 ${isChapterCompleted ? 'bg-emerald-500' : 'bg-neutral-800'}`}
+                                className={`h-full rounded-full transition-all duration-500 ${isChapterCompleted ? 'bg-noir-green' : accent.bg}`}
                                 style={{ width: `${(solvedCount / 5) * 100}%` }}
                               />
                             </div>
-                            <div className="mt-2.5 flex justify-between items-center text-[9px] font-mono text-neutral-400 font-bold">
+                            <div className="mt-2.5 flex justify-between items-center text-[9px] font-ui text-noir-muted font-bold">
                               <span>Débloqués : {unlockedCount} / 5</span>
-                              <span className="text-amber-700 font-bold group-hover:underline uppercase tracking-wide">
+                              <span
+                                className={`${accent.text} font-bold group-hover:underline uppercase tracking-wide`}
+                              >
                                 Ouvrir →
                               </span>
                             </div>
@@ -2797,7 +2957,9 @@ export default function App() {
                 </div>
               ) : (
                 /* 2. SPECIFIC CHAPTER CHOSEN: DETAIL VIEWER WITH LEVELS SELECTOR */
-                <div className="w-full flex flex-col items-center">
+                <div
+                  className={`zone-chapter-detail ${getChapterMoodClass(selectedCampaignChapterId)} w-full flex flex-col items-center font-ui`}
+                >
                   {(() => {
                     const ch = CHAPTERS.find((idx) => idx.id === selectedCampaignChapterId)!;
                     const chPuzzles = PUZZLES.filter(
@@ -2808,9 +2970,16 @@ export default function App() {
                     ).length;
                     const chIcons = ['📚', '🍇', '🎨', '🌌', '👑'];
                     const currentEmoji = chIcons[ch.id - 1] || '📖';
+                    const chapterAccents = [
+                      { text: 'text-noir-orange', bg: 'bg-noir-orange', tint: 'bg-noir-orange/15' },
+                      { text: 'text-noir-green', bg: 'bg-noir-green', tint: 'bg-noir-green/15' },
+                      { text: 'text-noir-blue', bg: 'bg-noir-blue', tint: 'bg-noir-blue/15' },
+                      { text: 'text-noir-purple', bg: 'bg-noir-purple', tint: 'bg-noir-purple/15' },
+                    ];
+                    const accent = chapterAccents[(ch.id - 1) % chapterAccents.length];
 
                     return (
-                      <div className="bg-[#EFEFEA] border border-neutral-300 rounded-3xl p-5 w-full shadow-sm text-center">
+                      <div className="bg-noir-surface border border-noir-border rounded-lg p-5 w-full shadow-sm text-center">
                         <div className="flex justify-between items-center mb-4">
                           <button
                             onClick={() => {
@@ -2820,40 +2989,42 @@ export default function App() {
                               setSelectedCampaignLevelId(null);
                               localStorage.removeItem('connexions_selected_level');
                             }}
-                            className="py-1.5 px-3.5 bg-white hover:bg-neutral-105 border border-neutral-300 text-neutral-700 font-bold text-[11px] rounded-xl transition-all cursor-pointer flex items-center gap-1 shadow-2xs"
+                            className="py-1.5 px-3.5 bg-noir-bg hover:bg-noir-border border border-noir-border text-noir-text font-bold text-[11px] rounded-md transition-all cursor-pointer flex items-center gap-1"
                           >
                             ← Retour aux chapitres
                           </button>
-                          <span className="text-[10px] font-mono text-neutral-500 font-black uppercase tracking-wider">
+                          <span className="text-[10px] font-ui text-noir-muted font-bold uppercase tracking-wider">
                             Chapitre {ch.id} / 5
                           </span>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4 mt-2 border-b border-neutral-250 pb-5 mb-5">
-                          <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-2xl shadow-xs shrink-0 select-none">
+                        <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4 mt-2 border-b border-noir-border pb-5 mb-5">
+                          <span
+                            className={`text-4xl p-3 ${accent.tint} rounded-lg shrink-0 select-none`}
+                          >
                             {currentEmoji}
                           </span>
                           <div className="flex-1 min-w-0">
-                            <span className="text-[9px] font-mono uppercase text-neutral-400 font-black tracking-widest block">
+                            <span className="text-[9px] font-ui uppercase text-noir-muted font-bold tracking-widest block">
                               Aventure Littéraire
                             </span>
-                            <h2 className="font-serif font-black text-2xl text-neutral-900 leading-tight mt-0.5">
+                            <h2 className="font-display font-bold text-2xl text-noir-text leading-tight mt-0.5">
                               {ch.name.split(' : ')[1]}
                             </h2>
-                            <p className="text-neutral-600 text-xs mt-1.5 italic max-w-xl">
+                            <p className="text-noir-muted text-xs mt-1.5 max-w-xl">
                               {ch.description}
                             </p>
                           </div>
                         </div>
 
                         {/* Chapter level grid selection */}
-                        <div className="bg-white/40 border border-neutral-300/40 rounded-2xl p-4 transition-all duration-300 ease-out transform scale-[0.97] hover:scale-[1.01] opacity-90 hover:opacity-100 shadow-3xs hover:shadow-xs">
+                        <div className="bg-noir-bg border border-noir-border rounded-lg p-4">
                           <div className="flex justify-between items-center mb-3">
-                            <h3 className="text-[10px] font-mono tracking-wider text-neutral-500 uppercase font-black">
-                              Séletionnez une Grille :
+                            <h3 className="text-[10px] font-ui tracking-wider text-noir-muted uppercase font-bold">
+                              Sélectionnez une Grille :
                             </h3>
                             {solvedCount < 5 && (
-                              <span className="text-[9.5px] font-mono text-rose-600 bg-rose-50 px-2.5 py-0.5 border border-rose-200 rounded-md font-bold animate-pulse">
+                              <span className="text-[9.5px] font-ui text-rose-400 bg-rose-500/10 px-2.5 py-0.5 border border-rose-500/25 rounded-md font-bold">
                                 🔒 Résolvez chaque niveau pour débloquer le suivant
                               </span>
                             )}
@@ -2904,53 +3075,57 @@ export default function App() {
                                       }
                                     }, 100);
                                   }}
-                                  className={`py-3 px-2 rounded-2xl relative border font-bold transition-all duration-150 flex flex-col items-center justify-center gap-1 min-h-[105px] ${
+                                  className={`py-3 px-2 rounded-lg relative border font-bold transition-all duration-150 flex flex-col items-center justify-center gap-1 min-h-[105px] ${
                                     isLocked
-                                      ? 'bg-neutral-200/50 text-neutral-400 border-neutral-250 cursor-not-allowed opacity-60 shadow-inner'
+                                      ? 'bg-noir-surface text-noir-muted border-noir-border cursor-not-allowed opacity-50'
                                       : isActive
-                                        ? 'bg-neutral-900 text-white border-transparent shadow-lg scale-105 ring-2 ring-amber-400'
-                                        : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50 hover:border-neutral-400 hover:scale-[1.02] cursor-pointer shadow-2xs'
+                                        ? `${accent.bg} text-noir-bg border-transparent scale-105`
+                                        : isCompleted
+                                          ? 'bg-noir-surface text-noir-text border-noir-green hover:-translate-y-0.5 cursor-pointer'
+                                          : 'bg-noir-surface text-noir-text border-noir-border hover:border-noir-muted hover:-translate-y-0.5 cursor-pointer'
                                   }`}
                                 >
                                   <span className="text-[9px] font-bold block uppercase tracking-wider opacity-75">
                                     Niveau {p.levelId}
                                   </span>
 
-                                  <span className="font-serif text-[11px] font-black px-1 text-center line-clamp-1 max-w-full italic mb-0.5">
+                                  <span className="font-display text-[11px] font-bold px-1 text-center line-clamp-1 max-w-full mb-0.5">
                                     {p.title}
                                   </span>
 
                                   {isLocked ? (
-                                    <Lock className="w-3.5 h-3.5 text-neutral-400" />
+                                    <Lock className="w-3.5 h-3.5 text-noir-muted" />
                                   ) : isBoss ? (
                                     <div className="flex items-center gap-0.5">
                                       <span
-                                        className={`text-[12px] ${isActive ? 'text-amber-400 animate-bounce' : 'text-neutral-800'}`}
+                                        className={`text-[12px] ${isActive ? 'animate-bounce' : ''}`}
                                         title="Boss du Chapitre !"
                                       >
                                         💀
                                       </span>
                                       {isCompleted && (
-                                        <Check className="w-3.5 h-3.5 text-emerald-600 font-bold" />
+                                        <Check
+                                          className={`w-3.5 h-3.5 font-bold ${isActive ? 'text-noir-bg' : 'text-noir-green'}`}
+                                        />
                                       )}
                                     </div>
                                   ) : isCompleted ? (
                                     <Check
-                                      className={`w-4 h-4 ${isActive ? 'text-amber-300 animate-pulse' : 'text-emerald-500'}`}
+                                      className={`w-4 h-4 ${isActive ? 'text-noir-bg' : 'text-noir-green'}`}
                                     />
                                   ) : (
                                     <Play
-                                      className={`w-3.5 h-3.5 ${isActive ? 'text-amber-300 animate-pulse' : 'text-neutral-400'}`}
+                                      className={`w-3.5 h-3.5 ${isActive ? 'text-noir-bg' : 'text-noir-muted'}`}
                                     />
                                   )}
 
                                   {/* Render level stars */}
                                   {!isLocked && levelStars > 0 && (
-                                    <div className="flex gap-0.5 mt-1 scale-90 translate-y-0.5 animate-pulse">
+                                    <div className="flex gap-0.5 mt-1 scale-90 translate-y-0.5">
                                       {[1, 2, 3].map((sIndex) => (
                                         <span
                                           key={sIndex}
-                                          className="text-amber-500 text-[10px] select-none"
+                                          className={`text-[10px] select-none ${isActive ? 'text-noir-bg' : 'text-noir-orange'}`}
                                         >
                                           {sIndex <= levelStars ? '★' : '☆'}
                                         </span>
@@ -2959,7 +3134,7 @@ export default function App() {
                                   )}
 
                                   {isBoss && !isLocked && (
-                                    <div className="absolute -top-1.5 -right-1 bg-rose-600 text-white text-[8px] px-1 py-[1px] rounded-md font-mono uppercase tracking-widest font-black shadow-3xs">
+                                    <div className="absolute -top-1.5 -right-1 bg-noir-orange text-noir-bg text-[8px] px-1 py-[1px] rounded-md font-ui uppercase tracking-widest font-bold">
                                       Cruel
                                     </div>
                                   )}
@@ -2970,7 +3145,7 @@ export default function App() {
                         </div>
 
                         {/* Fast chapter swap navigation row */}
-                        <div className="flex items-center justify-between mt-5 border-t border-neutral-250 pt-4 text-xs font-semibold text-neutral-500 w-full mb-1">
+                        <div className="flex items-center justify-between mt-5 border-t border-noir-border pt-4 text-xs font-semibold text-noir-muted w-full mb-1">
                           <button
                             disabled={ch.id === 1}
                             onClick={() => {
@@ -2985,18 +3160,19 @@ export default function App() {
                               setSelectedCampaignLevelId(null);
                               localStorage.removeItem('connexions_selected_level');
                             }}
-                            className="hover:text-black cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-neutral-600 flex items-center gap-1.5"
+                            className="hover:text-noir-text cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-noir-muted flex items-center gap-1.5"
                           >
                             ← Ch. Préced.
                           </button>
 
                           <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-mono text-neutral-600">
-                              Progression : <strong>{solvedCount} / 5</strong>
+                            <span className="text-[10px] font-ui text-noir-muted">
+                              Progression :{' '}
+                              <strong className="text-noir-text">{solvedCount} / 5</strong>
                             </span>
-                            <div className="w-20 bg-neutral-200 h-2 rounded-full overflow-hidden inline-block border border-neutral-300/40">
+                            <div className="w-20 bg-noir-bg h-2 rounded-full overflow-hidden inline-block border border-noir-border">
                               <div
-                                className="bg-neutral-800 h-full transition-all duration-300"
+                                className={`${accent.bg} h-full transition-all duration-300`}
                                 style={{ width: `${(solvedCount / 5) * 100}%` }}
                               />
                             </div>
@@ -3016,7 +3192,7 @@ export default function App() {
                               setSelectedCampaignLevelId(null);
                               localStorage.removeItem('connexions_selected_level');
                             }}
-                            className="hover:text-black cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-neutral-600 flex items-center gap-1.5"
+                            className="hover:text-noir-text cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-noir-muted flex items-center gap-1.5"
                           >
                             Ch. Suiv. →
                           </button>
@@ -3068,651 +3244,675 @@ export default function App() {
             </div>
           )}
 
-          {/* Active Level Header Board */}
-          {(gameMode !== 'campaign' ||
-            (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) &&
-            !(gameEnded && resultStatus === 'won') && (
-              <motion.div
-                id="active-level-board"
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="w-full bg-white border border-neutral-300 rounded-3xl p-5 shadow-xs mb-4 text-center md:text-left scroll-mt-6"
-              >
-                <div className="flex flex-col items-center md:items-start">
-                  <div className="flex items-center gap-1.5 justify-center md:justify-start">
-                    <span className="text-[10px] font-mono uppercase bg-neutral-900 text-white px-2 py-0.5 rounded-md font-bold tracking-wider">
-                      {gameMode === 'campaign' ? `Chapitre ${puzzle.chapterId}` : 'Défi du jour'}
-                    </span>
-                    {gameMode === 'campaign' && (
-                      <span className="text-[10px] font-mono text-neutral-500 font-bold">
-                        Niveau {puzzle.levelId} : {puzzle.title}
+          {/* Ambient zone: game grid screen (orange/brown drifting gradient) */}
+          <div
+            className={`zone-grid ${getChapterMoodClass(puzzle.chapterId)} w-full flex flex-col items-center`}
+          >
+            {/* Active Level Header Board */}
+            {(gameMode !== 'campaign' ||
+              (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) &&
+              !(gameEnded && resultStatus === 'won') && (
+                <motion.div
+                  id="active-level-board"
+                  initial={{ opacity: 0, y: -10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="w-full bg-noir-surface border border-noir-border rounded-lg p-5 mb-4 text-center md:text-left scroll-mt-6 font-ui"
+                >
+                  <div className="flex flex-col items-center md:items-start">
+                    <div className="flex items-center gap-1.5 justify-center md:justify-start">
+                      <span
+                        className={`text-[10px] font-ui uppercase ${getChapterAccent(puzzle.chapterId).bg} ${getChapterAccent(puzzle.chapterId).textOn} px-2 py-0.5 rounded-md font-bold tracking-wider`}
+                      >
+                        {gameMode === 'campaign' ? `Chapitre ${puzzle.chapterId}` : 'Défi du jour'}
                       </span>
-                    )}
+                      {gameMode === 'campaign' && (
+                        <span className="text-[10px] font-ui text-noir-muted font-bold">
+                          Niveau {puzzle.levelId} : {puzzle.title}
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="font-display font-bold text-xl text-noir-text mt-1 leading-tight">
+                      {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
+                    </h2>
                   </div>
-                  <h2 className="font-serif font-black text-xl text-neutral-900 mt-1 leading-tight">
-                    {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
-                  </h2>
-                </div>
-              </motion.div>
+                </motion.div>
+              )}
+
+            {/* Notification / Alert Status Message banner */}
+            {!(gameEnded && resultStatus === 'won') && (
+              <div className="w-full mt-5 mb-2 px-1">
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={statusMessage.text || 'empty'}
+                    initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96, y: 4 }}
+                    className={`w-full min-h-[46px] flex items-center justify-center text-center px-4 py-2.5 rounded-lg border transition-all duration-200 font-ui bg-noir-surface ${
+                      !statusMessage.text
+                        ? 'border-noir-border'
+                        : statusMessage.type === 'error'
+                          ? 'border-rose-500'
+                          : statusMessage.type === 'success'
+                            ? 'border-noir-green'
+                            : statusMessage.type === 'warning'
+                              ? 'border-noir-orange animate-shake'
+                              : 'border-noir-blue'
+                    }`}
+                  >
+                    {statusMessage.text ? (
+                      <div className="flex items-center justify-center gap-2">
+                        <span className="text-sm">
+                          {statusMessage.type === 'error' && '❌'}
+                          {statusMessage.type === 'success' && '✅'}
+                          {statusMessage.type === 'warning' &&
+                            (statusMessage.text.includes('Presque') ? '⚡' : '⚠️')}
+                          {statusMessage.type === 'info' && '💡'}
+                        </span>
+                        <p
+                          className={`text-xs sm:text-sm font-bold tracking-wide ${
+                            statusMessage.type === 'error'
+                              ? 'text-rose-400'
+                              : statusMessage.type === 'success'
+                                ? 'text-noir-green'
+                                : statusMessage.type === 'warning'
+                                  ? 'text-noir-orange'
+                                  : 'text-noir-blue'
+                          }`}
+                        >
+                          {statusMessage.text}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-xs font-semibold text-noir-muted tracking-wide">
+                        Sélectionnez 4 mots et validez pour voir le résultat.
+                      </p>
+                    )}
+                  </motion.div>
+                </AnimatePresence>
+              </div>
             )}
 
-          {/* Notification / Alert Status Message banner */}
-          {!(gameEnded && resultStatus === 'won') && (
-            <div className="w-full mt-5 mb-2 px-1">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={statusMessage.text || 'empty'}
-                  initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.96, y: 4 }}
-                  className={`w-full min-h-[46px] flex items-center justify-center text-center px-4 py-2.5 rounded-2xl border transition-all duration-200 shadow-3xs ${
-                    !statusMessage.text
-                      ? 'bg-[#FAF6F0] border-neutral-300/30'
-                      : statusMessage.type === 'error'
-                        ? 'bg-rose-50 border-rose-300/80 shadow-xs ring-1 ring-rose-300/10'
-                        : statusMessage.type === 'success'
-                          ? 'bg-emerald-50 border-emerald-300/80 shadow-xs ring-1 ring-emerald-300/10'
-                          : statusMessage.type === 'warning'
-                            ? 'bg-amber-50 border-amber-300/80 shadow-xs ring-1 ring-amber-400/10 animate-shake'
-                            : 'bg-sky-50 border-sky-200/80 shadow-xs ring-1 ring-sky-350/10'
-                  }`}
-                >
-                  {statusMessage.text ? (
-                    <div className="flex items-center justify-center gap-2">
-                      <span className="text-sm">
-                        {statusMessage.type === 'error' && '❌'}
-                        {statusMessage.type === 'success' && '✅'}
-                        {statusMessage.type === 'warning' &&
-                          (statusMessage.text.includes('Presque') ? '⚡' : '⚠️')}
-                        {statusMessage.type === 'info' && '💡'}
-                      </span>
-                      <p
-                        className={`text-xs sm:text-sm font-black tracking-wide ${
-                          statusMessage.type === 'error'
-                            ? 'text-rose-800'
-                            : statusMessage.type === 'success'
-                              ? 'text-emerald-800'
-                              : statusMessage.type === 'warning'
-                                ? 'text-amber-950 font-black'
-                                : 'text-sky-900'
-                        }`}
-                      >
-                        {statusMessage.text}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-xs font-semibold text-neutral-400 tracking-wide">
-                      Sélectionnez 4 mots et validez pour voir le résultat.
-                    </p>
-                  )}
-                </motion.div>
-              </AnimatePresence>
-            </div>
-          )}
-
-          {/* Main gameplay area wrapper */}
-          {gameMode !== 'campaign' ||
-          (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null) ? (
-            <>
-              {/* Solved categories displaying fully solved blocks */}
-              {!(gameEnded && resultStatus === 'won') && (
-                <div className="w-full flex flex-col gap-3 mb-4">
-                  <AnimatePresence mode="popLayout">
-                    {solvedCats.map((catIdx) => {
-                      const cat = puzzle.cats[catIdx];
-                      const styles = getDifficultyColorStyles(cat.difficulty);
-                      return (
-                        <motion.div
-                          key={cat.name}
-                          initial={{ opacity: 0, scale: 0.94, y: -6 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          exit={{ opacity: 0, scale: 0.9 }}
-                          transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-                          className={`w-full rounded-2xl border-2 p-4 flex flex-col items-center justify-center text-center shadow-lg select-none ${styles.bg} ${styles.border} ${styles.text}`}
-                        >
-                          <span className="text-[10px] uppercase font-mono tracking-widest text-white/90 font-black mb-0.5">
-                            {getDifficultyTitle(cat.difficulty)}
-                          </span>
-                          <h3 className="font-serif text-lg font-black tracking-tight leading-tight">
-                            {cat.name}
-                          </h3>
-                          <p className="text-xs font-extrabold tracking-wide mt-1.5 uppercase opacity-95">
-                            {cat.words.join('  •  ')}
-                          </p>
-                        </motion.div>
-                      );
-                    })}
-                  </AnimatePresence>
-                </div>
-              )}
-
-              {/* 3. Interactive GRID of words OR Challenge Screen */}
-              {!gameEnded && solvedCats.length === 3 ? (
-                /* Challenge Screen */
-                <div
-                  className={`w-full bg-[#FAF6F0] border rounded-3xl p-6 shadow-sm mb-4 text-center transition-all ${isChallengeShaking ? 'animate-shake border-rose-500 bg-rose-50/70' : 'border-neutral-300'}`}
-                >
-                  <h3 className="text-sm font-bold uppercase tracking-widest text-[#a3cb38] font-mono mb-3">
-                    Défi Final !
-                  </h3>
-                  <p className="text-neutral-700 font-sans text-xs sm:text-sm md:text-base font-black leading-relaxed max-w-sm mx-auto mb-6">
-                    Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces 4
-                    derniers mots ?
-                  </p>
-
-                  {/* Grid showing the 4 remaining words */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-xl mx-auto mb-6">
-                    {getActiveWordItems().map((item) => (
-                      <div
-                        key={item.id}
-                        className="bg-neutral-100 border border-neutral-300 rounded-2xl p-4 font-sans text-xs sm:text-sm font-extrabold tracking-wide text-neutral-800 shadow-3xs flex items-center justify-center text-center select-none h-14"
-                      >
-                        {item.word}
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Text Input Form */}
-                  <form
-                    onSubmit={handleSubmitChallengeAnswer}
-                    className="w-full max-w-sm mx-auto flex flex-col items-center gap-4"
-                  >
-                    <input
-                      type="text"
-                      value={challengeValue}
-                      onChange={(e) => setChallengeValue(e.target.value)}
-                      placeholder="Tapez le point commun..."
-                      className={`w-full px-5 py-3 rounded-full border focus:outline-none focus:ring-2 focus:ring-[#8cba2b]/50 text-neutral-800 text-center font-semibold text-sm sm:text-base transition-all bg-white ${isChallengeShaking ? 'border-rose-450 ring-2 ring-rose-500/20' : 'border-neutral-300'}`}
-                      autoFocus
-                    />
-                    <button
-                      type="submit"
-                      disabled={!challengeValue.trim()}
-                      className={`py-2.5 px-8 rounded-full text-xs sm:text-sm font-bold transition-all shadow-xs border ${
-                        challengeValue.trim()
-                          ? 'bg-neutral-900 text-white border-transparent cursor-pointer hover:bg-black hover:shadow-sm'
-                          : 'bg-transparent text-neutral-400 border-neutral-300 cursor-not-allowed shadow-none'
-                      }`}
-                    >
-                      Valider
-                    </button>
-                  </form>
-                </div>
-              ) : (
-                /* Normal gameplay Grid and previews */
-                <>
-                  {getActiveWordItems().length > 0 && (
-                    <div className="relative w-full">
-                      <div className="w-full grid grid-cols-4 gap-3">
-                        {getActiveWordItems().map((item) => {
-                          const isSelected = selectedWords.includes(item.word);
-                          const isShaking = shakingCells.includes(item.word);
-
-                          return (
-                            <button
-                              key={item.id}
-                              id={`cell-${item.word}`}
-                              onClick={() => handleWordClick(item.word)}
-                              className={`cell-interactive w-full aspect-square md:h-[88px] md:aspect-auto rounded-2xl p-2.5 flex items-center justify-center text-center font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer focus:outline-none select-none border transition-all duration-150 ${getCellThemeStyles(isSelected, isShaking)}`}
-                            >
-                              <span className="hyphens-auto line-clamp-3 leading-snug w-full px-0.5 break-all">
-                                {item.word}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* Transparent overlay on failed level directly on top of the grid */}
-                      {gameEnded && resultStatus === 'lost' && (
-                        <motion.div
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          className="absolute inset-0 bg-[#FAF9F5]/90 backdrop-blur-[2.5px] rounded-2xl flex flex-col items-center justify-center p-4 text-center z-20 border border-rose-300/40 shadow-lg"
-                        >
-                          <div className="bg-rose-100 text-rose-600 p-2.5 rounded-full mb-2 shadow-xs border border-rose-200">
-                            <X className="w-7 h-7" />
-                          </div>
-                          <h4 className="font-serif font-black text-lg sm:text-xl text-neutral-900 leading-tight">
-                            Niveau Échoué ! 😭
-                          </h4>
-                          <p className="text-neutral-600 text-[10.5px] sm:text-xs mt-2 max-w-sm px-2 leading-relaxed font-semibold">
-                            Vous avez épuisé vos 4 vies sur cette grille complexe de l'auteur. Les
-                            catégories non trouvées restent masquées pour éviter de vous spoiler !
-                            🤫
-                          </p>
-
-                          <div className="flex flex-wrap gap-2 mt-4 justify-center">
-                            {gameMode === 'campaign' && (
-                              <button
-                                onClick={handleRetryLevel}
-                                className="py-2 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-full text-xs flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
-                              >
-                                <RefreshCw className="w-3 h-3" />
-                                Retenter le niveau
-                              </button>
-                            )}
-
-                            {gameMode === 'campaign' ? (
-                              <button
-                                onClick={() => {
-                                  playSfx(300, 'sine', 0.08);
-                                  setSelectedCampaignChapterId(null);
-                                  localStorage.removeItem('connexions_selected_chapter');
-                                  setSelectedCampaignLevelId(null);
-                                  localStorage.removeItem('connexions_selected_level');
-                                }}
-                                className="py-2 px-4 bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-300 font-bold rounded-full text-xs flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                              >
-                                Retour aux Chapitres
-                              </button>
-                            ) : (
-                              <button
-                                onClick={handleShareScoreCopy}
-                                className="py-2 px-4 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                              >
-                                <Share2 className="w-3.5 h-3.5" />
-                                Partager mes résultats
-                              </button>
-                            )}
-                          </div>
-                        </motion.div>
-                      )}
-
-                      {/* Overlay start & countdown for the Daily Challenge */}
-                      {gameMode === 'daily' && !dailyStarted && !gameEnded && (
-                        <motion.div
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          className="absolute inset-0 bg-[#FAF9F5] rounded-2xl flex flex-col items-center justify-center p-6 text-center z-20 border border-neutral-300 shadow-xl"
-                        >
-                          {dailyCountdown === null ? (
-                            <>
-                              <div className="bg-amber-100 text-amber-700 p-3.5 rounded-full mb-3 shadow-xs border border-amber-200">
-                                <Clock className="w-8 h-8 animate-pulse text-amber-605" />
-                              </div>
-                              <h4 className="font-serif font-black text-xl sm:text-2xl text-neutral-900 leading-tight">
-                                Le Défi du Jour ⏱️
-                              </h4>
-                              <p className="text-neutral-600 text-xs sm:text-sm mt-2 max-w-sm px-4 leading-relaxed font-semibold">
-                                Trouvez les connexions thématiques cachées dans la grille le plus
-                                vite possible. Dès que vous lancez, le compteur démarre !
-                              </p>
-
-                              <button
-                                onClick={() => {
-                                  handleUserGestureAudioTrigger();
-                                  playSfx(300, 'sine', 0.1, 0.1);
-                                  setDailyCountdown(3);
-                                }}
-                                className="mt-6 py-3 px-8 bg-neutral-900 hover:bg-black text-[#EAEA10] hover:scale-105 active:scale-95 font-bold rounded-full text-sm flex items-center gap-2 shadow-md transition-all cursor-pointer"
-                              >
-                                <span>Commencer le puzzle</span>
-                              </button>
-                            </>
-                          ) : (
-                            <div className="flex flex-col items-center justify-center">
-                              <motion.span
-                                key={dailyCountdown}
-                                initial={{ opacity: 0, scale: 0.3 }}
-                                animate={{ opacity: 1, scale: 1.4 }}
-                                transition={{ type: 'spring', stiffness: 450, damping: 15 }}
-                                className="text-8xl font-serif font-black text-neutral-900 tracking-tighter"
-                              >
-                                {dailyCountdown === 0 ? 'GO !' : dailyCountdown}
-                              </motion.span>
-                              <p className="text-[10px] uppercase font-mono tracking-widest text-neutral-400 font-extrabold mt-6">
-                                Le chrono va démarrer...
-                              </p>
-                            </div>
-                          )}
-                        </motion.div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Selected category elements definition preview */}
-                  {selectedWords.length > 0 && (
-                    <div className="w-full mt-4 bg-white/70 border border-neutral-300 p-2.5 rounded-xl text-center text-xs text-neutral-500 font-mono">
-                      Sélection :{' '}
-                      <span className="font-bold text-neutral-800">{selectedWords.join(', ')}</span>{' '}
-                      ({selectedWords.length}/4)
-                    </div>
-                  )}
-                </>
-              )}
-
-              {/* Lives & Attempts markers board */}
-              {!gameEnded && (
-                <div className="flex flex-col items-center mt-6 w-full bg-[#EFEFEA] p-3 rounded-2xl border border-neutral-300/80">
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs font-mono font-black text-neutral-500 uppercase tracking-wider">
-                      Chances restantes :
-                    </span>
-                    <div className="flex gap-2">
-                      {[1, 2, 3, 4].map((pt) => {
-                        const active = pt <= lives;
+            {/* Main gameplay area wrapper */}
+            {gameMode !== 'campaign' ||
+            (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null) ? (
+              <>
+                {/* Solved categories displaying fully solved blocks */}
+                {!(gameEnded && resultStatus === 'won') && (
+                  <div className="w-full flex flex-col gap-3 mb-4 font-ui">
+                    <AnimatePresence mode="popLayout">
+                      {solvedCats.map((catIdx) => {
+                        const cat = puzzle.cats[catIdx];
+                        const styles = getDifficultyColorStyles(cat.difficulty);
                         return (
-                          <span
-                            key={pt}
-                            className={`w-4 h-4 rounded-full transition-all duration-300 border-2 ${
-                              active
-                                ? 'bg-neutral-950 border-neutral-950 scale-110'
-                                : 'bg-neutral-200 border-neutral-300 scale-90'
-                            }`}
-                          />
+                          <motion.div
+                            key={cat.name}
+                            initial={{ opacity: 0, scale: 0.94, y: -6 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.9 }}
+                            transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                            className={`w-full rounded-lg p-4 flex flex-col items-center justify-center text-center select-none ${styles.bg} ${styles.text}`}
+                          >
+                            <span className="text-[10px] uppercase font-ui tracking-widest opacity-80 font-bold mb-0.5">
+                              {getDifficultyTitle(cat.difficulty)}
+                            </span>
+                            <h3 className="font-display text-lg font-bold tracking-tight leading-tight">
+                              {cat.name}
+                            </h3>
+                            <p className="text-xs font-bold tracking-wide mt-1.5 uppercase opacity-90">
+                              {cat.words.join('  •  ')}
+                            </p>
+                          </motion.div>
                         );
                       })}
-                    </div>
+                    </AnimatePresence>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* 4. Result/History actions buttons block */}
-              {gameEnded && resultStatus === 'won' && (
-                <>
-                  <motion.div
-                    id="victory-board"
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="w-full bg-[#EFEFEA] border border-neutral-300 rounded-3xl p-6 mt-6 shadow-sm text-center flex flex-col items-center scroll-mt-6"
+                {/* 3. Interactive GRID of words OR Challenge Screen */}
+                {!gameEnded && solvedCats.length === 3 ? (
+                  /* Challenge Screen */
+                  <div
+                    className={`w-full bg-noir-surface border rounded-lg p-6 mb-4 text-center transition-all font-ui ${isChallengeShaking ? 'animate-shake border-rose-500 bg-rose-500/5' : 'border-noir-border'}`}
                   >
-                    <div className="bg-amber-100 text-amber-700 p-3 rounded-full mb-2">
-                      <Award className="w-10 h-10 animate-pulse" />
-                    </div>
-                    <h3 className="font-serif font-black text-2xl text-neutral-900">
-                      {gameMode === 'campaign' ? 'Niveau Réussi ! 🌟' : 'Grand Succès ! 🎉'}
+                    <h3 className="text-sm font-bold uppercase tracking-widest text-noir-green font-ui mb-3">
+                      Défi Final !
                     </h3>
-                    <p className="text-neutral-700 text-xs mt-1.5 max-w-sm font-semibold">
-                      Vous avez trouvé toutes les connexions linguistiques en {guesses.length}{' '}
-                      tentative(s) !
+                    <p className="text-noir-text font-ui text-xs sm:text-sm md:text-base font-bold leading-relaxed max-w-sm mx-auto mb-6">
+                      Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces 4
+                      derniers mots ?
                     </p>
-                    {gameMode === 'campaign' && (
-                      <motion.div
-                        animate={{ y: [0, -4, 0] }}
-                        transition={{
-                          duration: 2,
-                          repeat: Infinity,
-                          ease: 'easeInOut',
-                        }}
-                        className="mt-3 bg-amber-50 border border-amber-300 rounded-2xl p-4 w-full flex flex-col items-center shadow-3xs"
-                      >
-                        <span className="text-[9px] font-mono text-amber-800 uppercase font-black tracking-widest">
-                          Étoiles obtenues
-                        </span>
-                        <div className="flex gap-1 mt-1.5">
-                          {[1, 2, 3].map((sIdx) => (
-                            <Star
-                              key={sIdx}
-                              className={`w-6 h-6 ${
-                                sIdx <= (lives === 4 ? 3 : lives >= 2 ? 2 : 1)
-                                  ? 'text-amber-500 fill-amber-500'
-                                  : 'text-neutral-200 fill-neutral-100'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                        <span className="text-[10px] text-neutral-500 font-mono mt-2 font-medium">
-                          ({lives} {lives === 1 ? 'vie restante' : 'vies restantes'} ={' '}
-                          {lives === 4 ? '3 étoiles' : lives >= 2 ? '2 étoiles' : '1 étoile'})
-                        </span>
-                        <p className="text-[9.5px] text-amber-850 bg-amber-100/50 rounded-lg px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
-                          ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite
-                          complète du chapitre entier.
-                        </p>
-                        <button
-                          onClick={handleShareScoreCopy}
-                          className="py-2 px-5 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition-all cursor-pointer hover:scale-102"
+
+                    {/* Grid showing the 4 remaining words */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-xl mx-auto mb-6">
+                      {getActiveWordItems().map((item) => (
+                        <div
+                          key={item.id}
+                          className="bg-noir-bg border border-noir-border rounded-lg p-4 font-ui text-xs sm:text-sm font-bold tracking-wide text-noir-text flex items-center justify-center text-center select-none h-14"
                         >
-                          <Share2 className="w-3.5 h-3.5" />
-                          Partager mes résultats
-                        </button>
-                      </motion.div>
-                    )}
-                    {gameMode === 'daily' && (
-                      <div className="mt-2.5 bg-neutral-905 text-[#EAEA10] py-1 px-3 rounded-full text-xs font-mono font-bold">
-                        Chrono : {formatTime(timerSeconds)}
+                          {item.word}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Text Input Form */}
+                    <form
+                      onSubmit={handleSubmitChallengeAnswer}
+                      className="w-full max-w-sm mx-auto flex flex-col items-center gap-4"
+                    >
+                      <input
+                        type="text"
+                        value={challengeValue}
+                        onChange={(e) => setChallengeValue(e.target.value)}
+                        placeholder="Tapez le point commun..."
+                        className={`w-full px-5 py-3 rounded-lg border focus:outline-none focus:ring-2 focus:ring-noir-green/40 text-noir-text text-center font-semibold text-sm sm:text-base transition-all bg-noir-bg ${isChallengeShaking ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-noir-border'}`}
+                        autoFocus
+                      />
+                      <button
+                        type="submit"
+                        disabled={!challengeValue.trim()}
+                        className={`py-2.5 px-8 rounded-lg text-xs sm:text-sm font-bold transition-all border ${
+                          challengeValue.trim()
+                            ? 'bg-noir-green text-noir-bg border-transparent cursor-pointer hover:opacity-90'
+                            : 'bg-transparent text-noir-muted border-noir-border cursor-not-allowed'
+                        }`}
+                      >
+                        Valider
+                      </button>
+                    </form>
+                  </div>
+                ) : (
+                  /* Normal gameplay Grid and previews */
+                  <>
+                    {getActiveWordItems().length > 0 && (
+                      <div className="relative w-full bg-noir-bg border border-noir-border rounded-lg p-3">
+                        <div className="w-full grid grid-cols-4 gap-3">
+                          {getActiveWordItems().map((item) => {
+                            const isSelected = selectedWords.includes(item.word);
+                            const isShaking = shakingCells.includes(item.word);
+
+                            return (
+                              <button
+                                key={item.id}
+                                id={`cell-${item.word}`}
+                                onClick={() => handleWordClick(item.word)}
+                                className={`cell-interactive w-full aspect-square md:h-[88px] md:aspect-auto rounded-2xl p-2.5 flex items-center justify-center text-center font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer focus:outline-none select-none border transition-all duration-150 ${getCellThemeStyles(isSelected, isShaking)}`}
+                              >
+                                <span className="hyphens-auto line-clamp-3 leading-snug w-full px-0.5 break-all">
+                                  {item.word}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Transparent overlay on failed level directly on top of the grid */}
+                        {gameEnded && resultStatus === 'lost' && (
+                          <motion.div
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            className="absolute inset-0 bg-noir-bg/95 backdrop-blur-[2.5px] rounded-lg flex flex-col items-center justify-center p-4 text-center z-20 border border-rose-500/30 font-ui"
+                          >
+                            <div className="bg-rose-500/10 text-rose-400 p-2.5 rounded-full mb-2 border border-rose-500/30">
+                              <X className="w-7 h-7" />
+                            </div>
+                            <h4 className="font-display font-bold text-lg sm:text-xl text-noir-text leading-tight">
+                              Niveau Échoué ! 😭
+                            </h4>
+                            <p className="text-noir-muted text-[10.5px] sm:text-xs mt-2 max-w-sm px-2 leading-relaxed font-semibold">
+                              Vous avez épuisé vos 4 vies sur cette grille complexe de l'auteur. Les
+                              catégories non trouvées restent masquées pour éviter de vous spoiler !
+                              🤫
+                            </p>
+
+                            <div className="flex flex-wrap gap-2 mt-4 justify-center">
+                              {gameMode === 'campaign' && (
+                                <button
+                                  onClick={handleRetryLevel}
+                                  className="py-2 px-4 bg-noir-orange hover:opacity-90 text-noir-bg font-bold rounded-lg text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                  Retenter le niveau
+                                </button>
+                              )}
+
+                              {gameMode === 'campaign' ? (
+                                <button
+                                  onClick={() => {
+                                    playSfx(300, 'sine', 0.08);
+                                    setSelectedCampaignChapterId(null);
+                                    localStorage.removeItem('connexions_selected_chapter');
+                                    setSelectedCampaignLevelId(null);
+                                    localStorage.removeItem('connexions_selected_level');
+                                  }}
+                                  className="py-2 px-4 bg-noir-surface hover:bg-noir-border text-noir-text border border-noir-border font-bold rounded-lg text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  Retour aux Chapitres
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={handleShareScoreCopy}
+                                  className="py-2 px-4 bg-noir-surface hover:bg-noir-border text-noir-text border border-noir-border font-bold rounded-lg text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                  Partager mes résultats
+                                </button>
+                              )}
+                            </div>
+                          </motion.div>
+                        )}
+
+                        {/* Overlay start & countdown for the Daily Challenge */}
+                        {gameMode === 'daily' && !dailyStarted && !gameEnded && (
+                          <motion.div
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            className="absolute inset-0 bg-noir-surface rounded-lg flex flex-col items-center justify-center p-6 text-center z-20 border border-noir-border font-ui"
+                          >
+                            {dailyCountdown === null ? (
+                              <>
+                                <div className="bg-noir-orange/15 text-noir-orange p-3.5 rounded-full mb-3 border border-noir-orange/30">
+                                  <Clock className="w-8 h-8 animate-pulse" />
+                                </div>
+                                <h4 className="font-display font-bold text-xl sm:text-2xl text-noir-text leading-tight">
+                                  Le Défi du Jour ⏱️
+                                </h4>
+                                <p className="text-noir-muted text-xs sm:text-sm mt-2 max-w-sm px-4 leading-relaxed font-semibold">
+                                  Trouvez les connexions thématiques cachées dans la grille le plus
+                                  vite possible. Dès que vous lancez, le compteur démarre !
+                                </p>
+
+                                <button
+                                  onClick={() => {
+                                    handleUserGestureAudioTrigger();
+                                    playSfx(300, 'sine', 0.1, 0.1);
+                                    setDailyCountdown(3);
+                                  }}
+                                  className="mt-6 py-3 px-8 bg-noir-orange hover:opacity-90 text-noir-bg hover:scale-105 active:scale-95 font-bold rounded-lg text-sm flex items-center gap-2 transition-all cursor-pointer"
+                                >
+                                  <span>Commencer le puzzle</span>
+                                </button>
+                              </>
+                            ) : (
+                              <div className="flex flex-col items-center justify-center">
+                                <motion.span
+                                  key={dailyCountdown}
+                                  initial={{ opacity: 0, scale: 0.3 }}
+                                  animate={{ opacity: 1, scale: 1.4 }}
+                                  transition={{ type: 'spring', stiffness: 450, damping: 15 }}
+                                  className="text-8xl font-display font-bold text-noir-text tracking-tighter"
+                                >
+                                  {dailyCountdown === 0 ? 'GO !' : dailyCountdown}
+                                </motion.span>
+                                <p className="text-[10px] uppercase font-ui tracking-widest text-noir-muted font-bold mt-6">
+                                  Le chrono va démarrer...
+                                </p>
+                              </div>
+                            )}
+                          </motion.div>
+                        )}
                       </div>
                     )}
 
-                    {/* Share & Next navigation */}
-                    <div className="flex flex-wrap gap-3 mt-6 justify-center w-full">
-                      {gameMode === 'campaign' && (
-                        <button
-                          onClick={handleRetryLevel}
-                          className="py-2.5 px-5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition-all hover:scale-102 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          Rejouer / Améliorer mon score
-                        </button>
-                      )}
+                    {/* Selected category elements definition preview */}
+                    {selectedWords.length > 0 && (
+                      <div className="w-full mt-4 bg-noir-surface border border-noir-border p-2.5 rounded-lg text-center text-xs text-noir-muted font-ui">
+                        Sélection :{' '}
+                        <span className="font-bold text-noir-text">{selectedWords.join(', ')}</span>{' '}
+                        ({selectedWords.length}/4)
+                      </div>
+                    )}
+                  </>
+                )}
 
-                      {gameMode === 'campaign' ? (
-                        <button
-                          onClick={() => {
-                            playSfx(300, 'sine', 0.08);
-                            setSelectedCampaignChapterId(null);
-                            localStorage.removeItem('connexions_selected_chapter');
-                            setSelectedCampaignLevelId(null);
-                            localStorage.removeItem('connexions_selected_level');
+                {/* Lives & Attempts markers board */}
+                {!gameEnded && (
+                  <div className="flex flex-col items-center mt-6 w-full bg-noir-surface p-3 rounded-lg border border-noir-border font-ui">
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs font-ui font-bold text-noir-muted uppercase tracking-wider">
+                        Chances restantes :
+                      </span>
+                      <div className="flex gap-2">
+                        {(() => {
+                          // Uniform severity color for all remaining chances: green (4/4) -> yellow (3/4) -> orange (2/4) -> red (1/4)
+                          const severityColor =
+                            lives === 4
+                              ? 'bg-noir-green'
+                              : lives === 3
+                                ? 'bg-noir-yellow'
+                                : lives === 2
+                                  ? 'bg-noir-orange'
+                                  : 'bg-noir-red';
+                          return [1, 2, 3, 4].map((pt) => {
+                            const active = pt <= lives;
+                            return (
+                              <span
+                                key={pt}
+                                className={`w-5 h-3 rounded-sm transition-all duration-300 ${
+                                  active ? `${severityColor} scale-105` : 'bg-noir-border scale-90'
+                                }`}
+                              />
+                            );
+                          });
+                        })()}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. Result/History actions buttons block */}
+                {gameEnded && resultStatus === 'won' && (
+                  <>
+                    <motion.div
+                      id="victory-board"
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="w-full bg-[#EFEFEA] border border-neutral-300 rounded-3xl p-6 mt-6 shadow-sm text-center flex flex-col items-center scroll-mt-6"
+                    >
+                      <div className="bg-amber-100 text-amber-700 p-3 rounded-full mb-2">
+                        <Award className="w-10 h-10 animate-pulse" />
+                      </div>
+                      <h3 className="font-serif font-black text-2xl text-neutral-900">
+                        {gameMode === 'campaign' ? 'Niveau Réussi ! 🌟' : 'Grand Succès ! 🎉'}
+                      </h3>
+                      <p className="text-neutral-700 text-xs mt-1.5 max-w-sm font-semibold">
+                        Vous avez trouvé toutes les connexions linguistiques en {guesses.length}{' '}
+                        tentative(s) !
+                      </p>
+                      {gameMode === 'campaign' && (
+                        <motion.div
+                          animate={{ y: [0, -4, 0] }}
+                          transition={{
+                            duration: 2,
+                            repeat: Infinity,
+                            ease: 'easeInOut',
                           }}
-                          className="py-2.5 px-5 bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                          className="mt-3 bg-amber-50 border border-amber-300 rounded-2xl p-4 w-full flex flex-col items-center shadow-3xs"
                         >
-                          Retour aux Chapitres
-                        </button>
-                      ) : (
-                        <button
-                          onClick={handleShareScoreCopy}
-                          className="py-2.5 px-5 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Share2 className="w-4 h-4" />
-                          Partager mes résultats
-                        </button>
+                          <span className="text-[9px] font-mono text-amber-800 uppercase font-black tracking-widest">
+                            Étoiles obtenues
+                          </span>
+                          <div className="flex gap-1 mt-1.5">
+                            {[1, 2, 3].map((sIdx) => (
+                              <Star
+                                key={sIdx}
+                                className={`w-6 h-6 ${
+                                  sIdx <= (lives === 4 ? 3 : lives >= 2 ? 2 : 1)
+                                    ? 'text-amber-500 fill-amber-500'
+                                    : 'text-neutral-200 fill-neutral-100'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                          <span className="text-[10px] text-neutral-500 font-mono mt-2 font-medium">
+                            ({lives} {lives === 1 ? 'vie restante' : 'vies restantes'} ={' '}
+                            {lives === 4 ? '3 étoiles' : lives >= 2 ? '2 étoiles' : '1 étoile'})
+                          </span>
+                          <p className="text-[9.5px] text-amber-850 bg-amber-100/50 rounded-lg px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
+                            ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite
+                            complète du chapitre entier.
+                          </p>
+                          <button
+                            onClick={handleShareScoreCopy}
+                            className="py-2 px-5 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition-all cursor-pointer hover:scale-102"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            Partager mes résultats
+                          </button>
+                        </motion.div>
+                      )}
+                      {gameMode === 'daily' && (
+                        <div className="mt-2.5 bg-neutral-905 text-[#EAEA10] py-1 px-3 rounded-full text-xs font-mono font-bold">
+                          Chrono : {formatTime(timerSeconds)}
+                        </div>
                       )}
 
-                      {gameMode === 'campaign' && (
-                        <button
-                          onClick={() => {
-                            playSfx(250, 'sine', 0.1);
-                            const nextIdx = activePuzzleIndex + 1;
-                            if (nextIdx < PUZZLES.length) {
-                              const nextPuzzle = PUZZLES[nextIdx];
-                              setActivePuzzleIndex(nextIdx);
-                              setSelectedCampaignLevelId(nextPuzzle.id);
-                              localStorage.setItem(
-                                'connexions_selected_level',
-                                nextPuzzle.id.toString(),
-                              );
-                              if (nextPuzzle.chapterId !== puzzle.chapterId) {
-                                setSelectedCampaignChapterId(nextPuzzle.chapterId);
-                                localStorage.setItem(
-                                  'connexions_selected_chapter',
-                                  nextPuzzle.chapterId.toString(),
-                                );
-                              }
-                              setTimeout(() => {
-                                const el =
-                                  document.getElementById('active-level-board') ||
-                                  document.getElementById('victory-board');
-                                if (el) {
-                                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                }
-                              }, 100);
-                            } else {
-                              // Last level achieved!
+                      {/* Share & Next navigation */}
+                      <div className="flex flex-wrap gap-3 mt-6 justify-center w-full">
+                        {gameMode === 'campaign' && (
+                          <button
+                            onClick={handleRetryLevel}
+                            className="py-2.5 px-5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition-all hover:scale-102 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            Rejouer / Améliorer mon score
+                          </button>
+                        )}
+
+                        {gameMode === 'campaign' ? (
+                          <button
+                            onClick={() => {
+                              playSfx(300, 'sine', 0.08);
                               setSelectedCampaignChapterId(null);
                               localStorage.removeItem('connexions_selected_chapter');
                               setSelectedCampaignLevelId(null);
                               localStorage.removeItem('connexions_selected_level');
-                            }
-                          }}
-                          className="py-2.5 px-6 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-full text-xs sm:text-sm flex items-center gap-1 transition-all cursor-pointer shadow-md active:scale-95 flex items-center"
-                        >
-                          Niveau Suivant
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </motion.div>
+                            }}
+                            className="py-2.5 px-5 bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                          >
+                            Retour aux Chapitres
+                          </button>
+                        ) : (
+                          <button
+                            onClick={handleShareScoreCopy}
+                            className="py-2.5 px-5 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Share2 className="w-4 h-4" />
+                            Partager mes résultats
+                          </button>
+                        )}
 
-                  {/* Solved categories displaying fully solved blocks under the victory screen */}
-                  <div className="w-full flex flex-col gap-3 mt-4">
-                    <h4 className="text-xs font-mono font-black text-neutral-500 uppercase tracking-wider text-center mb-1">
-                      Catégories trouvées :
-                    </h4>
-                    {solvedCats.map((catIdx) => {
-                      const cat = puzzle.cats[catIdx];
-                      const styles = getDifficultyColorStyles(cat.difficulty);
-                      return (
-                        <motion.div
-                          key={cat.name}
-                          initial={{ opacity: 0, scale: 0.94, y: 4 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          className={`w-full rounded-2xl border-2 p-4 flex flex-col items-center justify-center text-center shadow-lg select-none ${styles.bg} ${styles.border} ${styles.text}`}
-                        >
-                          <span className="text-[10px] uppercase font-mono tracking-widest text-white/90 font-black mb-0.5">
-                            {getDifficultyTitle(cat.difficulty)}
-                          </span>
-                          <h3 className="font-serif text-lg font-black tracking-tight leading-tight">
-                            {cat.name}
-                          </h3>
-                          <p className="text-xs font-extrabold tracking-wide mt-1.5 uppercase opacity-95">
-                            {cat.words.join('  •  ')}
-                          </p>
-                        </motion.div>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-
-              {/* Main game board action bottom pills */}
-              {!gameEnded && solvedCats.length < 3 && (
-                <div className="flex flex-wrap items-center justify-center gap-3 mt-6 w-full">
-                  <button
-                    onClick={handleShuffle}
-                    className="py-2.5 px-5 bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Mélanger
-                  </button>
-
-                  <button
-                    onClick={handleClearSelection}
-                    disabled={selectedWords.length === 0}
-                    className={`py-2.5 px-5 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-all shadow-xs border ${
-                      selectedWords.length > 0
-                        ? 'bg-white hover:bg-[#F4F4EB] text-neutral-800 border-neutral-300 cursor-pointer'
-                        : 'bg-[#EFEFEA]/50 text-neutral-400 border-[#FAF6F0] cursor-not-allowed'
-                    }`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Désélectionner Tout
-                  </button>
-
-                  <button
-                    onClick={handleSubmitGuess}
-                    disabled={selectedWords.length !== 4}
-                    className={`py-2.5 px-7 rounded-full text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all shadow-xs border ${
-                      selectedWords.length === 4
-                        ? 'bg-neutral-900 text-white border-transparent cursor-pointer hover:bg-black hover:shadow-sm'
-                        : 'bg-transparent text-neutral-400 border-neutral-300 cursor-not-allowed shadow-none'
-                    }`}
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    Soumettre
-                  </button>
-                </div>
-              )}
-
-              {/* Lower utility buttons row */}
-              {!gameEnded && solvedCats.length < 3 && (
-                <div className="w-full flex flex-col items-center gap-3 mt-6 border-t border-neutral-300/70 pt-4">
-                  <button
-                    onClick={() => setShowHistory(!showHistory)}
-                    className="py-2 px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 bg-white text-neutral-700 border border-neutral-300 hover:bg-neutral-100 shadow-xs cursor-pointer transition-colors"
-                  >
-                    <History className="w-3.5 h-3.5" />
-                    {showHistory ? 'Masquer' : `Tentatives (${guesses.length})`}
-                  </button>
-
-                  {showHistory && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: 'auto' }}
-                      className="w-full bg-white border border-neutral-300 rounded-2xl p-4 flex flex-col gap-2"
-                    >
-                      <h4 className="text-xs font-black text-neutral-600 mb-1 flex items-center gap-1.5 uppercase font-mono">
-                        Historique des coups :
-                      </h4>
-                      {guesses.length === 0 ? (
-                        <p className="text-xs text-neutral-400 italic">
-                          Aucune tentative sur cette grille.
-                        </p>
-                      ) : (
-                        <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
-                          {guesses.map((guess, idx) => (
-                            <div
-                              key={idx}
-                              className="flex justify-between items-center bg-neutral-100 border border-neutral-200/80 rounded-xl p-2 px-3 text-xs"
-                            >
-                              <span className="font-serif font-black text-neutral-700 truncate">
-                                {guess.join(', ')}
-                              </span>
-                              <div className="flex gap-1 shrink-0 ml-2">
-                                {guess.map((word, wIdx) => {
-                                  let diff: any = 'easy';
-                                  puzzle.cats.forEach((c) => {
-                                    if (c.words.includes(word)) diff = c.difficulty;
-                                  });
-                                  const s = getDifficultyColorStyles(diff);
-                                  return (
-                                    <div
-                                      key={wIdx}
-                                      className={`w-2.5 h-2.5 rounded-full ${s.bg}`}
-                                      title={word}
-                                    />
+                        {gameMode === 'campaign' && (
+                          <button
+                            onClick={() => {
+                              playSfx(250, 'sine', 0.1);
+                              const nextIdx = activePuzzleIndex + 1;
+                              if (nextIdx < PUZZLES.length) {
+                                const nextPuzzle = PUZZLES[nextIdx];
+                                setActivePuzzleIndex(nextIdx);
+                                setSelectedCampaignLevelId(nextPuzzle.id);
+                                localStorage.setItem(
+                                  'connexions_selected_level',
+                                  nextPuzzle.id.toString(),
+                                );
+                                if (nextPuzzle.chapterId !== puzzle.chapterId) {
+                                  setSelectedCampaignChapterId(nextPuzzle.chapterId);
+                                  localStorage.setItem(
+                                    'connexions_selected_chapter',
+                                    nextPuzzle.chapterId.toString(),
                                   );
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                                }
+                                setTimeout(() => {
+                                  const el =
+                                    document.getElementById('active-level-board') ||
+                                    document.getElementById('victory-board');
+                                  if (el) {
+                                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }
+                                }, 100);
+                              } else {
+                                // Last level achieved!
+                                setSelectedCampaignChapterId(null);
+                                localStorage.removeItem('connexions_selected_chapter');
+                                setSelectedCampaignLevelId(null);
+                                localStorage.removeItem('connexions_selected_level');
+                              }
+                            }}
+                            className="py-2.5 px-6 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-full text-xs sm:text-sm flex items-center gap-1 transition-all cursor-pointer shadow-md active:scale-95 flex items-center"
+                          >
+                            Niveau Suivant
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </motion.div>
-                  )}
-                </div>
-              )}
-            </>
-          ) : selectedCampaignChapterId !== null ? (
-            /* Levels Selection placeholder banner when a chapter is chosen but no level has been clicked yet */
-            <div className="w-full text-center py-12 px-6 bg-[#EFEFEA]/50 border border-neutral-300 rounded-3xl mt-6 shadow-2xs select-none">
-              <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-xl inline-block shadow-2xs">
-                🖋️
-              </span>
-              <h3 className="font-serif text-lg font-black text-amber-900/85 mt-4">
-                Niveau en Attente...
-              </h3>
-              <p className="text-xs text-neutral-500 mt-2 max-w-sm mx-auto leading-relaxed">
-                Cliquez sur un des <strong>niveaux</strong> de ce chapitre ci-dessus pour révéler sa
-                grille de mots et commencer à jouer !
-              </p>
-            </div>
-          ) : (
-            /* Chapters Selection placeholder banner when no chapter is chosen */
-            <div className="w-full text-center py-12 px-6 bg-[#EFEFEA]/50 border border-neutral-300 rounded-3xl mt-6 shadow-2xs select-none">
-              <span className="text-4xl p-3 bg-white border border-neutral-200 rounded-xl inline-block shadow-2xs">
-                📖
-              </span>
-              <h3 className="font-serif text-lg font-black text-amber-900/85 mt-4">
-                Votre Plume Attend...
-              </h3>
-              <p className="text-xs text-neutral-500 mt-2 max-w-sm mx-auto leading-relaxed">
-                Sélectionnez d'abord un <strong>Chapitre</strong> littéraire ci-dessus pour révéler
-                ses différentes grilles d'expression, puis relevez le défi du premier niveau !
-              </p>
-            </div>
-          )}
+
+                    {/* Solved categories displaying fully solved blocks under the victory screen */}
+                    <div className="w-full flex flex-col gap-3 mt-4">
+                      <h4 className="text-xs font-mono font-black text-neutral-500 uppercase tracking-wider text-center mb-1">
+                        Catégories trouvées :
+                      </h4>
+                      {solvedCats.map((catIdx) => {
+                        const cat = puzzle.cats[catIdx];
+                        const styles = getDifficultyColorStyles(cat.difficulty);
+                        return (
+                          <motion.div
+                            key={cat.name}
+                            initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                            animate={{ opacity: 1, scale: 1, y: 0 }}
+                            className={`w-full rounded-2xl border-2 p-4 flex flex-col items-center justify-center text-center shadow-lg select-none ${styles.bg} ${styles.border} ${styles.text}`}
+                          >
+                            <span className="text-[10px] uppercase font-mono tracking-widest text-white/90 font-black mb-0.5">
+                              {getDifficultyTitle(cat.difficulty)}
+                            </span>
+                            <h3 className="font-serif text-lg font-black tracking-tight leading-tight">
+                              {cat.name}
+                            </h3>
+                            <p className="text-xs font-extrabold tracking-wide mt-1.5 uppercase opacity-95">
+                              {cat.words.join('  •  ')}
+                            </p>
+                          </motion.div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                {/* Main game board action bottom pills */}
+                {!gameEnded && solvedCats.length < 3 && (
+                  <div className="flex flex-wrap items-center justify-center gap-3 mt-6 w-full font-ui">
+                    <button
+                      onClick={handleShuffle}
+                      className="py-2.5 px-5 bg-noir-surface hover:bg-noir-border text-noir-text border border-noir-border rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Mélanger
+                    </button>
+
+                    <button
+                      onClick={handleClearSelection}
+                      disabled={selectedWords.length === 0}
+                      className={`py-2.5 px-5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all border bg-noir-surface border-noir-border ${
+                        selectedWords.length > 0
+                          ? 'hover:bg-noir-border text-noir-text cursor-pointer'
+                          : 'text-noir-muted cursor-not-allowed'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Désélectionner Tout
+                    </button>
+
+                    <button
+                      onClick={handleSubmitGuess}
+                      disabled={selectedWords.length !== 4}
+                      className={`py-2.5 px-7 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all border ${
+                        selectedWords.length === 4
+                          ? 'bg-noir-orange text-noir-bg border-transparent cursor-pointer hover:opacity-90'
+                          : 'bg-transparent text-noir-muted border-noir-border cursor-not-allowed'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Soumettre
+                    </button>
+                  </div>
+                )}
+
+                {/* Lower utility buttons row */}
+                {!gameEnded && solvedCats.length < 3 && (
+                  <div className="w-full flex flex-col items-center gap-3 mt-6 border-t border-noir-border pt-4 font-ui">
+                    <button
+                      onClick={() => setShowHistory(!showHistory)}
+                      className="py-2 px-4 rounded-md text-xs font-bold flex items-center gap-1.5 bg-noir-surface text-noir-text border border-noir-border hover:bg-noir-border cursor-pointer transition-colors"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      {showHistory ? 'Masquer' : `Tentatives (${guesses.length})`}
+                    </button>
+
+                    {showHistory && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        className="w-full bg-noir-surface border border-noir-border rounded-lg p-4 flex flex-col gap-2"
+                      >
+                        <h4 className="text-xs font-bold text-noir-muted mb-1 flex items-center gap-1.5 uppercase font-ui">
+                          Historique des coups :
+                        </h4>
+                        {guesses.length === 0 ? (
+                          <p className="text-xs text-noir-muted italic">
+                            Aucune tentative sur cette grille.
+                          </p>
+                        ) : (
+                          <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
+                            {guesses.map((guess, idx) => (
+                              <div
+                                key={idx}
+                                className="flex justify-between items-center bg-noir-bg border border-noir-border rounded-md p-2 px-3 text-xs"
+                              >
+                                <span className="font-display font-bold text-noir-text truncate">
+                                  {guess.join(', ')}
+                                </span>
+                                <div className="flex gap-1 shrink-0 ml-2">
+                                  {guess.map((word, wIdx) => {
+                                    let diff: any = 'easy';
+                                    let catIdx = -1;
+                                    puzzle.cats.forEach((c, cIdx) => {
+                                      if (c.words.includes(word)) {
+                                        diff = c.difficulty;
+                                        catIdx = cIdx;
+                                      }
+                                    });
+                                    // Only reveal the category color once that group has actually been solved,
+                                    // otherwise the dot color would spoil unsolved groupings.
+                                    const isRevealed = solvedCats.includes(catIdx);
+                                    const s = getDifficultyColorStyles(diff);
+                                    return (
+                                      <div
+                                        key={wIdx}
+                                        className={`w-2.5 h-2.5 rounded-sm ${isRevealed ? s.bg : 'bg-noir-border'}`}
+                                        title={word}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </motion.div>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : selectedCampaignChapterId !== null ? (
+              /* Levels Selection placeholder banner when a chapter is chosen but no level has been clicked yet */
+              <div className="w-full text-center py-12 px-6 bg-noir-surface border border-noir-border rounded-lg mt-6 select-none font-ui">
+                <span className="text-4xl p-3 bg-noir-bg border border-noir-border rounded-lg inline-block">
+                  🖋️
+                </span>
+                <h3 className="font-display text-lg font-bold text-noir-text mt-4">
+                  Niveau en Attente...
+                </h3>
+                <p className="text-xs text-noir-muted mt-2 max-w-sm mx-auto leading-relaxed">
+                  Cliquez sur un des <strong className="text-noir-text">niveaux</strong> de ce
+                  chapitre ci-dessus pour révéler sa grille de mots et commencer à jouer !
+                </p>
+              </div>
+            ) : (
+              /* Chapters Selection placeholder banner when no chapter is chosen */
+              <div className="w-full text-center py-12 px-6 bg-noir-surface border border-noir-border rounded-lg mt-6 select-none font-ui">
+                <span className="text-4xl p-3 bg-noir-bg border border-noir-border rounded-lg inline-block">
+                  📖
+                </span>
+                <h3 className="font-display text-lg font-bold text-noir-text mt-4">
+                  Votre Plume Attend...
+                </h3>
+                <p className="text-xs text-noir-muted mt-2 max-w-sm mx-auto leading-relaxed">
+                  Sélectionnez d'abord un <strong className="text-noir-text">Chapitre</strong>{' '}
+                  littéraire ci-dessus pour révéler ses différentes grilles d'expression, puis
+                  relevez le défi du premier niveau !
+                </p>
+              </div>
+            )}
+          </div>
 
           {/* Daily mode stats & Leaderboard ranking display */}
           {gameMode === 'daily' && (
