@@ -1,0 +1,73 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Helper Functions ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Helper Blueprints ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() <= 256
+          && data.name is string && data.name.size() <= 100
+          && data.avatar is string && data.avatar.size() <= 16
+          && data.completedIds is list && data.completedIds.size() <= 200
+          && data.perfectGrids is list && data.perfectGrids.size() <= 200
+          && data.dailyStreak is int
+          && data.totalGamesPlayed is int
+          && data.wins is int
+          && data.attemptsDistribution is map;
+    }
+
+    function isValidGameState(data) {
+      return data.userId is string && data.userId.size() <= 256
+          && data.puzzleId is string && data.puzzleId.size() <= 128
+          && data.solvedCats is list && data.solvedCats.size() <= 8
+          && data.lives is int && data.lives >= 0 && data.lives <= 10
+          && data.guesses is list && data.guesses.size() <= 20
+          && data.selectedWords is list && data.selectedWords.size() <= 16
+          && data.isFinished is bool;
+    }
+
+    // --- User Profile and Subcollection Routes ---
+    match /users/{userId} {
+      // 1. Fetch only allowed for the matching owner
+      allow get: if isOwner(userId) && isValidId(userId);
+      
+      // 2. Creation / Update requiring valid schema definitions
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming());
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming());
+      
+      // 3. Forbid raw client-side document deletions for safety
+      allow delete: if false;
+
+      // Unbounded lists like task lists or board game histories are mapped to subcollections
+      match /game_states/{puzzleId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(puzzleId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && isValidId(puzzleId) && isValidGameState(incoming());
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(puzzleId);
+      }
+    }
+  }
+}

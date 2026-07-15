@@ -1,0 +1,106 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "User profile data, game progress, and cumulative historical stats.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "The unique Firebase Authentication user ID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Player customizable display name."
+        },
+        "avatar": {
+          "type": "string",
+          "description": "Player customizable emoji character portrait."
+        },
+        "completedIds": {
+          "type": "array",
+          "description": "Campaign levels completed."
+        },
+        "perfectGrids": {
+          "type": "array",
+          "description": "Campaign levels completed without mistakes."
+        },
+        "dailyStreak": {
+          "type": "integer",
+          "description": "Active daily puzzle streak count."
+        },
+        "lastPlayedDate": {
+          "type": "string",
+          "description": "YYYY-MM-DD date string of last played daily puzzle."
+        },
+        "totalGamesPlayed": {
+          "type": "integer",
+          "description": "Total count of games finished."
+        },
+        "wins": {
+          "type": "integer",
+          "description": "Total won games."
+        },
+        "attemptsDistribution": {
+          "type": "object",
+          "description": "Map of guesses count to frequency of wins."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last updated timestamp."
+        }
+      },
+      "required": ["userId", "name", "avatar", "completedIds", "perfectGrids", "dailyStreak", "totalGamesPlayed", "wins", "attemptsDistribution"]
+    },
+    "GameState": {
+      "title": "Game State",
+      "description": "Saved board progress and active state of a game being played",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "puzzleId": {
+          "type": "string"
+        },
+        "solvedCats": {
+          "type": "array"
+        },
+        "lives": {
+          "type": "integer"
+        },
+        "guesses": {
+          "type": "array"
+        },
+        "selectedWords": {
+          "type": "array"
+        },
+        "isFinished": {
+          "type": "boolean"
+        },
+        "elapsedTime": {
+          "type": "integer"
+        },
+        "shuffledWords": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "puzzleId", "solvedCats", "lives", "guesses", "selectedWords", "isFinished"]
+    }
+  },
+  "firestore": {
+    "users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Personal user profile and global level achievements."
+    },
+    "users/{userId}/game_states/{puzzleId}": {
+      "schema": "GameState",
+      "description": "Dynamic game level state of an active puzzle."
+    }
+  }
+}
