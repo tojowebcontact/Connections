@@ -8,7 +8,6 @@ import {
   Trash2,
   Sparkles,
   Share2,
-  Award,
   ChevronRight,
   Star,
   Crown,
@@ -33,7 +32,6 @@ import {
 import confetti from 'canvas-confetti';
 import { PUZZLES } from './puzzles';
 import { Puzzle, WordItem, GameHistoryState } from './types';
-import { useAmbientMusic, ChapterAmbiencePreset } from './useAmbientMusic';
 
 // Firebase authentication and firestore imports
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
@@ -81,20 +79,6 @@ const CHAPTERS = [
     range: [21, 25],
   },
 ];
-
-// One ambience mood per chapter accent (cycling every 4 chapters, same order as
-// getChapterMoodClass/getChapterAccent): close & clear -> warm -> airy -> distant & floating.
-const CHAPTER_AMBIENCE_PRESETS: ChapterAmbiencePreset[] = [
-  { roomSize: 0.25, wet: 0.25, filterFrequency: 8000, volumeDb: -30 }, // Fondations: présent, clair
-  { roomSize: 0.45, wet: 0.35, filterFrequency: 4500, volumeDb: -30 }, // Délices & Terroir: chaud, feutré
-  { roomSize: 0.6, wet: 0.45, filterFrequency: 6000, volumeDb: -30 }, // Art, Jeux & Voyage: aérien
-  { roomSize: 0.85, wet: 0.65, filterFrequency: 2000, volumeDb: -34 }, // Sciences & Cosmos: flottant, lointain
-];
-
-const getChapterAmbiencePreset = (chapterId: number | null | undefined): ChapterAmbiencePreset => {
-  const idx = chapterId ? (chapterId - 1) % CHAPTER_AMBIENCE_PRESETS.length : 0;
-  return CHAPTER_AMBIENCE_PRESETS[idx];
-};
 
 const normalizeText = (text: string): string => {
   return text
@@ -1283,7 +1267,7 @@ export default function App() {
   });
   const [musicEnabled, setMusicEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem('connexions_music_enabled');
-    return saved === 'true'; // music off by default, nice and friendly
+    return saved !== 'false'; // music on by default, starts as soon as the browser allows it
   });
 
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -1424,7 +1408,7 @@ export default function App() {
         // Synthesize the 8-step groove pattern
         if (step === 0 || step === 4) {
           // Deep warm bass note
-          triggerSynthNote(active.bass, 0.08, 0.08, 0.5);
+          triggerSynthNote(active.bass, 0.18, 0.08, 0.5);
 
           // Woodblock/rimshot rhythm click
           const rimOsc = audioCtx.createOscillator();
@@ -1432,7 +1416,7 @@ export default function App() {
           rimOsc.type = 'triangle';
           rimOsc.frequency.setValueAtTime(1100, time);
           rimOsc.frequency.exponentialRampToValueAtTime(100, time + 0.02);
-          rimGain.gain.setValueAtTime(0.015, time);
+          rimGain.gain.setValueAtTime(0.03, time);
           rimGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.02);
 
           rimOsc.connect(rimGain);
@@ -1444,13 +1428,13 @@ export default function App() {
         if (step === 2 || step === 5) {
           // Play high melodic bells
           const melodyFreq = step === 2 ? active.chords[3] * 1.5 : active.chords[2] * 2.0;
-          triggerSynthNote(melodyFreq, 0.035, 0.04, 0.35);
+          triggerSynthNote(melodyFreq, 0.08, 0.04, 0.35);
         }
 
         if (step === 1 || step === 3 || step === 6) {
           // Faint middle chord accompaniment
           const chordFreq = active.chords[step % active.chords.length];
-          triggerSynthNote(chordFreq, 0.042, 0.06, 0.25);
+          triggerSynthNote(chordFreq, 0.09, 0.06, 0.25);
         }
 
         if (step === 7) {
@@ -1466,7 +1450,7 @@ export default function App() {
           shakerFilter.frequency.setValueAtTime(6500, time);
           shakerFilter.Q.setValueAtTime(12, time);
 
-          shakerGain.gain.setValueAtTime(0.006, time);
+          shakerGain.gain.setValueAtTime(0.012, time);
           shakerGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.02);
 
           shakerOsc.connect(shakerFilter);
@@ -1498,29 +1482,6 @@ export default function App() {
     }
     return () => stopAmbientMusic();
   }, [musicEnabled]);
-
-  // Chapter-mood ambience (Tone.js): a distinct sub-layer that takes over from the general
-  // lounge loop while browsing chapters/levels, and hands back control when leaving.
-  const chapterAmbience = useAmbientMusic();
-  useEffect(() => {
-    const shouldPlayChapterAmbience =
-      musicEnabled && gameMode === 'campaign' && selectedCampaignLevelId === null;
-
-    if (shouldPlayChapterAmbience) {
-      stopAmbientMusic();
-      chapterAmbience
-        .start()
-        .then(() =>
-          chapterAmbience.setAmbience(getChapterAmbiencePreset(selectedCampaignChapterId)),
-        )
-        .catch(() => {});
-    } else {
-      chapterAmbience.stop();
-      if (musicEnabled) {
-        startAmbientMusic();
-      }
-    }
-  }, [musicEnabled, gameMode, selectedCampaignChapterId, selectedCampaignLevelId]);
 
   // Try to play or update music context on user click input
   const handleUserGestureAudioTrigger = () => {
@@ -2347,6 +2308,8 @@ export default function App() {
     playSfx(320, 'sine', 0.12);
     setGameMode(mode);
     setShowHomeGate(false);
+    // First real user gesture on the page: reliably unlocks the Web Audio context.
+    handleUserGestureAudioTrigger();
   };
 
   if (showHomeGate) {
@@ -2402,8 +2365,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F6F5F0] text-neutral-900 pb-16 flex flex-col items-center">
-      {/* 1. Global Navigation Bar Header (Polished French Modern styling) */}
-      <nav className="w-full bg-[#EFEFEA] border-b border-neutral-300 px-4 py-3 sticky top-0 z-40 shadow-xs">
+      {/* 1. Global Navigation Bar Header (dark/geometric direction) */}
+      <nav className="w-full bg-noir-bg border-b border-noir-border px-4 py-3 sticky top-0 z-40 font-ui">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
           {/* Logo brand & profile */}
           <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-start">
@@ -2415,14 +2378,14 @@ export default function App() {
               }}
               title="Retour à l'écran titre"
             >
-              <div className="bg-neutral-900 text-amber-300 p-1.5 rounded-lg shadow-xs">
+              <div className="bg-noir-orange text-noir-bg p-1.5 rounded-lg">
                 <Sparkles className="w-5 h-5" />
               </div>
               <div>
-                <span className="font-serif font-extrabold text-lg tracking-tight hover:opacity-80 cursor-pointer">
+                <span className="font-display font-bold text-lg tracking-tight text-noir-text hover:opacity-80 cursor-pointer">
                   Connexions
                 </span>
-                <span className="text-[10px] ml-1 bg-neutral-900 text-white rounded-md px-1 py-0.5 font-mono uppercase">
+                <span className="text-[10px] ml-1 bg-noir-surface border border-noir-border text-noir-muted rounded-md px-1 py-0.5 font-ui uppercase">
                   v2.0
                 </span>
               </div>
@@ -2435,15 +2398,13 @@ export default function App() {
                   playSfx(380, 'sine', 0.1);
                   setShowProfile(true);
                 }}
-                className="flex items-center gap-1.5 bg-white hover:bg-neutral-50 border border-neutral-300 px-2.5 py-1.5 rounded-full text-xs font-semibold text-neutral-850 shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
+                className="flex items-center gap-1.5 bg-noir-surface hover:bg-noir-border border border-noir-border px-2.5 py-1.5 rounded-full text-xs font-semibold text-noir-text transition-all active:scale-95 cursor-pointer shrink-0"
                 title="Ouvrir mon Espace Profil"
               >
                 <span className="text-sm select-none" role="img" aria-label="avatar">
                   {profile.avatar}
                 </span>
-                <span className="truncate max-w-20 sm:max-w-28 text-neutral-800">
-                  {profile.name}
-                </span>
+                <span className="truncate max-w-20 sm:max-w-28 text-noir-text">{profile.name}</span>
               </button>
 
               {!currentUser ? (
@@ -2452,14 +2413,14 @@ export default function App() {
                     playSfx(400, 'sine', 0.1);
                     setShowAuthModal(true);
                   }}
-                  className="flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider shadow-xs transition-all active:scale-95 cursor-pointer shrink-0"
+                  className="flex items-center gap-1 bg-noir-orange hover:opacity-90 text-noir-bg px-2.5 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition-all active:scale-95 cursor-pointer shrink-0"
                   title="Sauvegardez vos progrès"
                 >
                   <LogIn className="w-3 h-3" />
                   <span>Connexion</span>
                 </button>
               ) : (
-                <span className="text-[9px] bg-[#a3cb38]/20 text-[#4d7301] border border-[#a3cb38]/40 rounded-full px-2 py-1 font-mono uppercase font-semibold shrink-0">
+                <span className="text-[9px] bg-noir-green/15 text-noir-green border border-noir-green/30 rounded-full px-2 py-1 font-ui uppercase font-semibold shrink-0">
                   En Ligne
                 </span>
               )}
@@ -2470,14 +2431,14 @@ export default function App() {
           <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap sm:flex-nowrap">
             {/* Global Campaign Hearts Display */}
             <div
-              className="flex items-center gap-1.5 bg-white border border-neutral-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold shadow-xs select-none shrink-0"
+              className="flex items-center gap-1.5 bg-noir-surface border border-noir-border px-2.5 py-1.5 rounded-xl text-xs font-semibold select-none shrink-0"
               title="Vos cœurs de campagne (Illimités)"
             >
-              <span className="text-[10px] text-neutral-500 uppercase font-mono tracking-wider font-bold hidden xs:inline">
+              <span className="text-[10px] text-noir-muted uppercase font-ui tracking-wider font-bold hidden xs:inline">
                 Cœurs :
               </span>
-              <div className="flex items-center gap-1.5 text-rose-600 animate-pulse font-bold font-mono">
-                <Heart className="w-4 h-4 text-rose-600 fill-rose-600" />
+              <div className="flex items-center gap-1.5 text-rose-400 animate-pulse font-bold font-ui">
+                <Heart className="w-4 h-4 text-rose-400 fill-rose-400" />
                 <span>Illimités (∞)</span>
               </div>
             </div>
@@ -2485,10 +2446,10 @@ export default function App() {
             {/* Ambient Music Button */}
             <button
               onClick={() => setMusicEnabled(!musicEnabled)}
-              className={`flex items-center gap-1.5 py-1.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all duration-150 shadow-xs ${
+              className={`flex items-center gap-1.5 py-1.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all duration-150 ${
                 musicEnabled
-                  ? 'bg-amber-100 text-amber-900 border-amber-400 font-bold ring-2 ring-amber-300'
-                  : 'bg-white text-neutral-600 border-neutral-300 hover:bg-neutral-100'
+                  ? 'bg-noir-orange/15 text-noir-orange border-noir-orange font-bold'
+                  : 'bg-noir-surface text-noir-muted border-noir-border hover:bg-noir-border'
               }`}
               title={
                 musicEnabled
@@ -2502,7 +2463,7 @@ export default function App() {
               />
               <span>Musique</span>
               <span
-                className={`w-1.5 h-1.5 rounded-full ${musicEnabled ? 'bg-amber-500' : 'bg-neutral-300'}`}
+                className={`w-1.5 h-1.5 rounded-full ${musicEnabled ? 'bg-noir-orange' : 'bg-noir-border'}`}
               />
             </button>
 
@@ -2514,10 +2475,10 @@ export default function App() {
                 localStorage.setItem('connexions_sfx_enabled', n ? 'true' : 'false');
                 playSfx(440, 'sine', 0.1);
               }}
-              className={`p-2 rounded-xl border text-neutral-600 hover:text-neutral-900 transition-all cursor-pointer shadow-xs ${
+              className={`p-2 rounded-xl border transition-all cursor-pointer ${
                 soundEffectsEnabled
-                  ? 'bg-white border-neutral-300 hover:bg-neutral-100'
-                  : 'bg-neutral-200/50 border-neutral-300 text-neutral-400'
+                  ? 'bg-noir-surface border-noir-border text-noir-text hover:bg-noir-border'
+                  : 'bg-noir-surface/50 border-noir-border text-noir-muted'
               }`}
               title={
                 soundEffectsEnabled ? 'Couper les effets sonores' : 'Activer les effets sonores'
@@ -2533,7 +2494,7 @@ export default function App() {
             {/* Rules Trigger */}
             <button
               onClick={() => setShowRules(true)}
-              className="p-2 bg-white border border-neutral-300 rounded-xl text-neutral-600 hover:text-neutral-900 transition-all cursor-pointer shadow-xs"
+              className="p-2 bg-noir-surface border border-noir-border rounded-xl text-noir-text hover:bg-noir-border transition-all cursor-pointer"
               title="Règles du jeu"
             >
               <HelpCircle className="w-4.5 h-4.5" />
@@ -2542,10 +2503,10 @@ export default function App() {
             {/* Sidebar toggle for word definitions */}
             <button
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              className={`p-2 rounded-xl border transition-all cursor-pointer flex items-center gap-1 shadow-xs ${
+              className={`p-2 rounded-xl border transition-all cursor-pointer flex items-center gap-1 ${
                 isSidebarOpen
-                  ? 'bg-neutral-950 text-white border-neutral-999'
-                  : 'bg-white text-neutral-600 border-neutral-300 hover:bg-neutral-100'
+                  ? 'bg-noir-orange text-noir-bg border-transparent font-bold'
+                  : 'bg-noir-surface text-noir-text border-noir-border hover:bg-noir-border'
               }`}
               title="Ouvrir le dictionnaire"
             >
@@ -3606,18 +3567,54 @@ export default function App() {
                       id="victory-board"
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className="w-full bg-[#EFEFEA] border border-neutral-300 rounded-3xl p-6 mt-6 shadow-sm text-center flex flex-col items-center scroll-mt-6"
+                      className="w-full bg-noir-surface border border-noir-border rounded-lg p-6 mt-6 text-center flex flex-col items-center scroll-mt-6 font-ui"
                     >
-                      <div className="bg-amber-100 text-amber-700 p-3 rounded-full mb-2">
-                        <Award className="w-10 h-10 animate-pulse" />
-                      </div>
-                      <h3 className="font-serif font-black text-2xl text-neutral-900">
-                        {gameMode === 'campaign' ? 'Niveau Réussi ! 🌟' : 'Grand Succès ! 🎉'}
-                      </h3>
-                      <p className="text-neutral-700 text-xs mt-1.5 max-w-sm font-semibold">
+                      <span className="text-[10px] font-ui uppercase bg-noir-green text-noir-bg px-2.5 py-0.5 rounded-md font-bold mb-3 inline-block tracking-wider">
+                        Grille Résolue
+                      </span>
+                      <h3 className="font-display font-bold text-3xl text-noir-text">Bravo !</h3>
+                      <p className="text-noir-muted text-xs mt-1.5 max-w-sm font-semibold">
                         Vous avez trouvé toutes les connexions linguistiques en {guesses.length}{' '}
                         tentative(s) !
                       </p>
+
+                      {/* 4 colored squares recapping the categories */}
+                      <div className="grid grid-cols-4 gap-2 w-full max-w-sm mt-5">
+                        {puzzle.cats.map((cat, cIdx) => {
+                          const styles = getDifficultyColorStyles(cat.difficulty);
+                          return (
+                            <div
+                              key={cIdx}
+                              className={`aspect-square rounded-md flex items-center justify-center p-1 text-center ${styles.bg} ${styles.text}`}
+                            >
+                              <span className="text-[8px] font-bold uppercase leading-tight line-clamp-3">
+                                {cat.name}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Stats side by side: erreurs + temps (défi du jour) / tentatives (campagne) */}
+                      <div className="flex gap-3 mt-5 w-full max-w-sm">
+                        <div className="flex-1 bg-noir-bg border border-noir-border rounded-lg py-3">
+                          <div className="text-xl font-display font-bold text-noir-text">
+                            {4 - lives}
+                          </div>
+                          <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5">
+                            Erreurs
+                          </div>
+                        </div>
+                        <div className="flex-1 bg-noir-bg border border-noir-border rounded-lg py-3">
+                          <div className="text-xl font-display font-bold text-noir-text">
+                            {gameMode === 'daily' ? formatTime(timerSeconds) : guesses.length}
+                          </div>
+                          <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5">
+                            {gameMode === 'daily' ? 'Temps' : 'Tentatives'}
+                          </div>
+                        </div>
+                      </div>
+
                       {gameMode === 'campaign' && (
                         <motion.div
                           animate={{ y: [0, -4, 0] }}
@@ -3626,9 +3623,9 @@ export default function App() {
                             repeat: Infinity,
                             ease: 'easeInOut',
                           }}
-                          className="mt-3 bg-amber-50 border border-amber-300 rounded-2xl p-4 w-full flex flex-col items-center shadow-3xs"
+                          className="mt-5 bg-noir-bg border border-noir-border rounded-lg p-4 w-full max-w-sm flex flex-col items-center"
                         >
-                          <span className="text-[9px] font-mono text-amber-800 uppercase font-black tracking-widest">
+                          <span className="text-[9px] font-ui text-noir-muted uppercase font-bold tracking-widest">
                             Étoiles obtenues
                           </span>
                           <div className="flex gap-1 mt-1.5">
@@ -3637,33 +3634,28 @@ export default function App() {
                                 key={sIdx}
                                 className={`w-6 h-6 ${
                                   sIdx <= (lives === 4 ? 3 : lives >= 2 ? 2 : 1)
-                                    ? 'text-amber-500 fill-amber-500'
-                                    : 'text-neutral-200 fill-neutral-100'
+                                    ? 'text-noir-orange fill-noir-orange'
+                                    : 'text-noir-border fill-noir-border'
                                 }`}
                               />
                             ))}
                           </div>
-                          <span className="text-[10px] text-neutral-500 font-mono mt-2 font-medium">
+                          <span className="text-[10px] text-noir-muted font-ui mt-2 font-medium">
                             ({lives} {lives === 1 ? 'vie restante' : 'vies restantes'} ={' '}
                             {lives === 4 ? '3 étoiles' : lives >= 2 ? '2 étoiles' : '1 étoile'})
                           </span>
-                          <p className="text-[9.5px] text-amber-850 bg-amber-100/50 rounded-lg px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
+                          <p className="text-[9.5px] text-noir-orange bg-noir-orange/10 rounded-md px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
                             ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite
                             complète du chapitre entier.
                           </p>
                           <button
                             onClick={handleShareScoreCopy}
-                            className="py-2 px-5 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition-all cursor-pointer hover:scale-102"
+                            className="py-2 px-5 bg-noir-surface hover:bg-noir-border border border-noir-border text-noir-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                           >
                             <Share2 className="w-3.5 h-3.5" />
                             Partager mes résultats
                           </button>
                         </motion.div>
-                      )}
-                      {gameMode === 'daily' && (
-                        <div className="mt-2.5 bg-neutral-905 text-[#EAEA10] py-1 px-3 rounded-full text-xs font-mono font-bold">
-                          Chrono : {formatTime(timerSeconds)}
-                        </div>
                       )}
 
                       {/* Share & Next navigation */}
@@ -3671,7 +3663,7 @@ export default function App() {
                         {gameMode === 'campaign' && (
                           <button
                             onClick={handleRetryLevel}
-                            className="py-2.5 px-5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-sm transition-all hover:scale-102 cursor-pointer"
+                            className="py-2.5 px-5 bg-noir-surface hover:bg-noir-border border border-noir-border text-noir-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             Rejouer / Améliorer mon score
@@ -3687,14 +3679,14 @@ export default function App() {
                               setSelectedCampaignLevelId(null);
                               localStorage.removeItem('connexions_selected_level');
                             }}
-                            className="py-2.5 px-5 bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                            className="py-2.5 px-5 bg-noir-surface hover:bg-noir-border border border-noir-border text-noir-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                           >
                             Retour aux Chapitres
                           </button>
                         ) : (
                           <button
                             onClick={handleShareScoreCopy}
-                            className="py-2.5 px-5 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-full text-xs sm:text-sm flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                            className="py-2.5 px-5 bg-noir-surface hover:bg-noir-border border border-noir-border text-noir-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                           >
                             <Share2 className="w-4 h-4" />
                             Partager mes résultats
@@ -3737,9 +3729,9 @@ export default function App() {
                                 localStorage.removeItem('connexions_selected_level');
                               }
                             }}
-                            className="py-2.5 px-6 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-full text-xs sm:text-sm flex items-center gap-1 transition-all cursor-pointer shadow-md active:scale-95 flex items-center"
+                            className="py-2.5 px-6 bg-noir-green text-noir-bg font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1 transition-all cursor-pointer active:scale-95"
                           >
-                            Niveau Suivant
+                            Grille Suivante
                             <ChevronRight className="w-4 h-4" />
                           </button>
                         )}
@@ -3747,8 +3739,8 @@ export default function App() {
                     </motion.div>
 
                     {/* Solved categories displaying fully solved blocks under the victory screen */}
-                    <div className="w-full flex flex-col gap-3 mt-4">
-                      <h4 className="text-xs font-mono font-black text-neutral-500 uppercase tracking-wider text-center mb-1">
+                    <div className="w-full flex flex-col gap-3 mt-4 font-ui">
+                      <h4 className="text-xs font-ui font-bold text-noir-muted uppercase tracking-wider text-center mb-1">
                         Catégories trouvées :
                       </h4>
                       {solvedCats.map((catIdx) => {
@@ -3759,15 +3751,15 @@ export default function App() {
                             key={cat.name}
                             initial={{ opacity: 0, scale: 0.94, y: 4 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
-                            className={`w-full rounded-2xl border-2 p-4 flex flex-col items-center justify-center text-center shadow-lg select-none ${styles.bg} ${styles.border} ${styles.text}`}
+                            className={`w-full rounded-lg p-4 flex flex-col items-center justify-center text-center select-none ${styles.bg} ${styles.text}`}
                           >
-                            <span className="text-[10px] uppercase font-mono tracking-widest text-white/90 font-black mb-0.5">
+                            <span className="text-[10px] uppercase font-ui tracking-widest opacity-80 font-bold mb-0.5">
                               {getDifficultyTitle(cat.difficulty)}
                             </span>
-                            <h3 className="font-serif text-lg font-black tracking-tight leading-tight">
+                            <h3 className="font-display text-lg font-bold tracking-tight leading-tight">
                               {cat.name}
                             </h3>
-                            <p className="text-xs font-extrabold tracking-wide mt-1.5 uppercase opacity-95">
+                            <p className="text-xs font-bold tracking-wide mt-1.5 uppercase opacity-90">
                               {cat.words.join('  •  ')}
                             </p>
                           </motion.div>
