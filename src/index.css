@@ -1,12 +1,13 @@
 @import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@700&family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700;800&display=swap');
 @import 'tailwindcss';
 
 @theme {
   --font-serif: 'Lora', Georgia, serif;
   --font-sans: 'Plus Jakarta Sans', 'Inter', sans-serif;
 
-  /* New dark/geometric art direction tokens (rolling out screen by screen) */
+  /* Dark/geometric art direction tokens (previous rollout, still used on untouched screens) */
   --font-display: 'Space Grotesk', sans-serif;
   --font-ui: 'Inter', sans-serif;
 
@@ -23,6 +24,29 @@
   /* Severity ramp for the remaining-chances meter (green -> yellow -> orange -> red) */
   --color-noir-yellow: #ffd60a;
   --color-noir-red: #ff3b30;
+
+  /* "Illustrated book" art direction (new rollout, replacing the above screen by screen) */
+  --font-editorial: 'Playfair Display', 'Lora', serif;
+
+  --color-navy: #0b1120;
+  --color-navy-light: #1a2338;
+  --color-navy-border: #263049;
+  --color-navy-text: #f5f1e6;
+  --color-navy-muted: #9aa3b8;
+
+  --color-cream: #faf5ea;
+  --color-cream-card: #ffffff;
+  --color-cream-border: #e8dfc9;
+  --color-cream-text: #1f1a12;
+  --color-cream-muted: #6b6255;
+
+  --color-gold: #c99a3c;
+  --color-gold-dark: #a97e26;
+  --color-indigo: #5b4fd6;
+
+  /* Punchier CTA accent, distinct from the more muted header gold */
+  --color-accent: #e2933f;
+  --color-accent-dark: #c97a2a;
 }
 
 body {
@@ -63,8 +87,6 @@ body {
   }
 }
 
-.zone-grid,
-.zone-chapters,
 .zone-chapter-detail {
   border-radius: 14px;
   border: 1px solid #2a2a2a;
@@ -74,19 +96,6 @@ body {
   animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
   animation-name: drift;
-}
-
-.zone-grid {
-  animation-duration: 14s;
-}
-
-.zone-chapters {
-  /* Overview screen, not tied to a single chapter: always the same calm green */
-  background-image: linear-gradient(120deg, #0c1913, #10231c, #0c1913, #081410);
-  animation-duration: 16s;
-}
-
-.zone-chapter-detail {
   animation-duration: 18s;
 }
 
@@ -108,12 +117,67 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zone-grid,
-  .zone-chapters,
   .zone-chapter-detail {
     animation: none;
     background-position: 50% 50%;
   }
+}
+
+/* Screen 3 (gameplay): dark navy backdrop with a faint starfield + a soft nebula glow
+   whose color echoes the active chapter's illustration mood (no image assets available). */
+.zone-grid {
+  border-radius: 14px;
+  border: 1px solid var(--color-navy-border);
+  padding: 18px;
+  overflow: hidden;
+  position: relative;
+}
+
+.game-nebula {
+  background-color: var(--color-navy);
+  background-image:
+    radial-gradient(
+      ellipse 70% 50% at 80% 15%,
+      var(--nebula-color, rgba(91, 79, 214, 0.28)),
+      transparent 70%
+    ),
+    radial-gradient(1.5px 1.5px at 12% 22%, rgba(255, 255, 255, 0.5) 1px, transparent 1.5px),
+    radial-gradient(1px 1px at 78% 12%, rgba(255, 255, 255, 0.4) 1px, transparent 1.5px),
+    radial-gradient(1.5px 1.5px at 45% 68%, rgba(255, 255, 255, 0.35) 1px, transparent 1.5px),
+    radial-gradient(1px 1px at 88% 55%, rgba(255, 255, 255, 0.3) 1px, transparent 1.5px),
+    radial-gradient(1px 1px at 25% 85%, rgba(255, 255, 255, 0.3) 1px, transparent 1.5px),
+    radial-gradient(1.5px 1.5px at 60% 35%, rgba(255, 255, 255, 0.25) 1px, transparent 1.5px),
+    radial-gradient(1px 1px at 95% 90%, rgba(255, 255, 255, 0.2) 1px, transparent 1.5px);
+}
+
+.nebula-amber {
+  --nebula-color: rgba(226, 147, 63, 0.28);
+}
+
+.nebula-rose {
+  --nebula-color: rgba(200, 66, 96, 0.28);
+}
+
+.nebula-sky {
+  --nebula-color: rgba(56, 142, 214, 0.3);
+}
+
+.nebula-indigo {
+  --nebula-color: rgba(91, 79, 214, 0.32);
+}
+
+.nebula-emerald {
+  --nebula-color: rgba(52, 199, 132, 0.28);
+}
+
+/* Soft, warm "cozy atmosphere" backdrop for the Accueil hero, standing in for a real
+   photograph (desk / plant / warm light) since no image assets are available yet. */
+.hero-atmosphere {
+  background-color: #faf5ea;
+  background-image:
+    radial-gradient(ellipse 60% 50% at 85% 15%, rgba(226, 147, 63, 0.18), transparent 70%),
+    radial-gradient(ellipse 50% 45% at 95% 85%, rgba(122, 145, 96, 0.22), transparent 70%),
+    radial-gradient(ellipse 70% 60% at 10% 100%, rgba(169, 126, 38, 0.12), transparent 70%);
 }
 
 /* Custom styles for grid elements to match NYT tactile sensation */
