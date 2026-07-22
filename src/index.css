@@ -170,6 +170,11 @@ body {
   --nebula-color: rgba(52, 199, 132, 0.28);
 }
 
+/* Daily Challenge's own nebula tone, distinct from every chapter's mood. */
+.nebula-ruby {
+  --nebula-color: rgba(229, 72, 77, 0.3);
+}
+
 /* Soft, warm "cozy atmosphere" backdrop for the Accueil hero, standing in for a real
    photograph (desk / plant / warm light) since no image assets are available yet. */
 .hero-atmosphere {
@@ -190,4 +195,26 @@ body {
 }
 .cell-interactive:active {
   transform: scale(0.96);
+}
+
+/* Subtle "this one's playable" cue on unlocked-but-not-yet-completed level cards: border
+   opacity breathes slowly between two values, never a hard flash. */
+@keyframes level-card-pulse {
+  0%,
+  100% {
+    border-color: rgba(255, 255, 255, 0.15);
+  }
+  50% {
+    border-color: rgba(255, 255, 255, 0.4);
+  }
+}
+
+.level-pulse-border {
+  animation: level-card-pulse 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .level-pulse-border {
+    animation: none;
+  }
 }

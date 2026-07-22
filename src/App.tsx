@@ -32,9 +32,12 @@ import {
   Grape,
   Compass,
   Feather,
+  Telescope,
+  Download,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { PUZZLES } from './puzzles';
+import { DAILY_PUZZLES } from './dailyPuzzles';
 import { Puzzle, WordItem, GameHistoryState } from './types';
 
 // Firebase authentication and firestore imports
@@ -100,6 +103,11 @@ const CHAPTERS = [
   },
 ];
 
+// One thin-line lucide icon per chapter, thematically matched, used instead of a
+// multicolor emoji wherever a chapter's identity needs a small glyph (chapter header,
+// active level header). Colored via the chapter's own accent (CHAPTER_CELL_ACCENTS).
+const CHAPTER_ICONS = [BookOpen, Grape, Compass, Telescope, Feather];
+
 // Single source of truth for each chapter's glassmorphism selection accent (word-grid
 // cells): unselected cards look identical everywhere, only these colors vary per chapter.
 const CHAPTER_CELL_ACCENTS: Record<number, { border: string; bg: string; glow: string }> = {
@@ -108,6 +116,16 @@ const CHAPTER_CELL_ACCENTS: Record<number, { border: string; bg: string; glow: s
   3: { border: '#6FA8F5', bg: 'rgba(40, 70, 120, 0.3)', glow: 'rgba(111, 168, 245, 0.25)' }, // Art, Jeux & Voyage
   4: { border: '#A78BFA', bg: 'rgba(60, 55, 100, 0.4)', glow: 'rgba(167, 139, 250, 0.25)' }, // Sciences & Cosmos
   5: { border: '#5ECFC9', bg: 'rgba(35, 90, 85, 0.3)', glow: 'rgba(94, 207, 201, 0.25)' }, // L'Art des Mots
+};
+
+// The Daily Challenge's own identity color: a deep ruby, deliberately distinct from all 5
+// chapter accents above. Applied everywhere a chapter accent would normally apply (word-cell
+// selection, nebula backdrop, corner illustration) but keyed off gameMode === 'daily' instead
+// of a chapterId, since daily puzzles don't belong to any campaign chapter.
+const DAILY_CHALLENGE_ACCENT = {
+  border: '#E5484D',
+  bg: 'rgba(120, 30, 35, 0.3)',
+  glow: 'rgba(229, 72, 77, 0.28)',
 };
 
 // Same glassmorphism accent principle as CHAPTER_CELL_ACCENTS, applied to a solved
@@ -121,6 +139,406 @@ const DIFFICULTY_GLOW_ACCENTS: Record<
   medium: { border: '#2ce8b5', bg: 'rgba(44, 232, 181, 0.3)', glow: 'rgba(44, 232, 181, 0.25)' },
   hard: { border: '#5b7cfa', bg: 'rgba(91, 124, 250, 0.3)', glow: 'rgba(91, 124, 250, 0.25)' },
   tricky: { border: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.3)', glow: 'rgba(139, 92, 246, 0.25)' },
+};
+
+// Same glassmorphism accent principle again, this time for the "wrong guess" state shared by
+// the shaking cards, the status banner and the chances-remaining dots. Kept apart from chapter
+// 2's rose (#F0788C) so an error never reads as that chapter's own selection tint.
+const ERROR_GLOW_ACCENT = {
+  border: '#F43F5E',
+  bg: 'rgba(180, 40, 60, 0.3)',
+  glow: 'rgba(244, 63, 94, 0.3)',
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════════
+// Daily Challenge — deterministic rotation
+//
+// The grid must change at midnight Europe/Paris and be identical for every player that
+// day, with no server actively "pushing" the change: every client independently derives
+// the same puzzle from today's calendar date alone.
+// ═══════════════════════════════════════════════════════════════════════════════════
+
+// Today's date as YYYY-MM-DD in the Europe/Paris calendar, regardless of the visitor's own
+// timezone/locale. Deliberately NOT `Date.toISOString()` (UTC-based) or `Date.getDate()`
+// (browser-local) — either would rotate the daily puzzle at the wrong instant for players
+// outside Paris time, and differently for different players.
+const getParisDateStr = (d: Date = new Date()): string =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+
+// Integer count of calendar days since a fixed epoch, computed purely from the Y/M/D of the
+// Paris date string (never from a timezone-sensitive `Date` instant), so it's stable no
+// matter where or when it's evaluated.
+const daysSinceEpoch = (dateStr: string): number => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+};
+
+// Small seeded PRNG (mulberry32) so the daily shuffle is reproducible from a plain integer
+// seed — no external RNG dependency needed for a one-off deterministic shuffle.
+const mulberry32 = (seed: number) => {
+  let t = seed;
+  return () => {
+    t |= 0;
+    t = (t + 0x6d2b79f5) | 0;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const seededShuffle = <T,>(arr: T[], seed: number): T[] => {
+  const rng = mulberry32(seed);
+  const result = [...arr];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+};
+
+// Picks today's daily puzzle index out of a pool, without repeating a grid twice within the
+// same "cycle" (one full pass through the pool — comfortably longer than a week, so no
+// repeat within any 7-day window either), and without letting the last pick of one cycle
+// land right next to the first pick of the next (no back-to-back repeat across the seam).
+const pickDailyPoolIndex = (poolSize: number, dayIndex: number): number => {
+  if (poolSize <= 1) return 0;
+  const cycleIndex = Math.floor(dayIndex / poolSize);
+  const positionInCycle = dayIndex % poolSize;
+  const order = seededShuffle(
+    Array.from({ length: poolSize }, (_, i) => i),
+    cycleIndex + 1, // +1 so cycle 0 doesn't use seed 0
+  );
+  if (positionInCycle === 0 && cycleIndex > 0) {
+    const prevOrder = seededShuffle(
+      Array.from({ length: poolSize }, (_, i) => i),
+      cycleIndex,
+    );
+    const prevLast = prevOrder[prevOrder.length - 1];
+    if (order[0] === prevLast) {
+      [order[0], order[1]] = [order[1], order[0]];
+    }
+  }
+  return order[positionInCycle];
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════════
+// Daily Challenge — scoring
+//
+// Combines accuracy and speed into a single score with enough precision (ms-level timing,
+// deliberately non-round constants) that two players almost never land on the exact same
+// score. Constants are named and kept adjustable rather than inlined.
+// ═══════════════════════════════════════════════════════════════════════════════════
+const PENALITE_ERREUR = 137;
+const PENALITE_MS = 0.0023;
+const BONUS_SANS_FAUTE = 83;
+
+const computeDailyScore = (errors: number, timeMs: number): number => {
+  const raw =
+    1000 - errors * PENALITE_ERREUR - timeMs * PENALITE_MS + (errors === 0 ? BONUS_SANS_FAUTE : 0);
+  return Math.max(0, raw);
+};
+
+// Best score first; ties (near-impossible given ms-precision scoring, but not theoretically
+// impossible) broken by whoever submitted first, so the board is always strictly ordered.
+const sortLeaderboardEntries = <T extends { score: number; submittedAt: number }>(
+  entries: T[],
+): T[] => [...entries].sort((a, b) => b.score - a.score || a.submittedAt - b.submittedAt);
+
+// ═══════════════════════════════════════════════════════════════════════════════════
+// Result share image — generated once client-side on a hidden canvas, then reused as the
+// same Blob for both the native Web Share sheet and the direct PNG download, so it's never
+// rendered twice. Pure helpers (no React/component state) so they're easy to reason about
+// in isolation; the component only supplies the already-resolved game data.
+// ═══════════════════════════════════════════════════════════════════════════════════
+
+const hexToRgba = (hex: string, alpha: number): string => {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+};
+
+const drawRoundRect = (
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) => {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+};
+
+const wrapCanvasText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] => {
+  const words = text.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    const attempt = current ? `${current} ${word}` : word;
+    if (current && ctx.measureText(attempt).width > maxWidth) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = attempt;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+};
+
+// Best-effort font preload so canvas text doesn't silently fall back to the browser default
+// before the game's actual webfonts finish downloading. Races against a short timeout —
+// generating with system fonts is far better than hanging the share/download button forever.
+const loadShareFonts = async (): Promise<void> => {
+  if (!('fonts' in document)) return;
+  const specs = [
+    '700 40px "Playfair Display"',
+    '700 56px "Playfair Display"',
+    '700 46px "Playfair Display"',
+    '600 22px "Inter"',
+    '700 24px "Inter"',
+    '700 26px "Inter"',
+    '800 30px "Inter"',
+  ];
+  const ready = Promise.all(specs.map((spec) => document.fonts.load(spec).catch(() => null)));
+  await Promise.race([
+    Promise.all([ready, document.fonts.ready]),
+    new Promise((resolve) => setTimeout(resolve, 1500)),
+  ]);
+};
+
+const DIFFICULTY_SQUARE_COLORS: Record<'easy' | 'medium' | 'hard' | 'tricky', string> = {
+  easy: '#ff5c39',
+  medium: '#2ce8b5',
+  hard: '#5b7cfa',
+  tricky: '#8b5cf6',
+};
+
+interface ResultImageParams {
+  gameMode: 'campaign' | 'daily';
+  resultStatus: 'won' | 'lost' | null;
+  guesses: string[][];
+  puzzle: Puzzle;
+  lives: number;
+  dateStr: string;
+  timerSeconds: number;
+  dailyRunResult: { score: number; errors: number; flawless: boolean } | null;
+  accent: { border: string; bg: string; glow: string };
+  contextLabel: string;
+}
+
+// Builds the 9:16 result card (Instagram/TikTok Story ratio) and resolves it as a PNG Blob,
+// or null if canvas isn't usable in this environment — callers fall back to the text/clipboard
+// path in that case.
+const generateResultShareImage = async (params: ResultImageParams): Promise<Blob | null> => {
+  const W = 1080;
+  const H = 1920;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  await loadShareFonts();
+
+  const { accent } = params;
+
+  // Background: navy base + two accent-tinted radial glows, echoing .game-nebula.
+  ctx.fillStyle = '#0b1120';
+  ctx.fillRect(0, 0, W, H);
+  const glowA = ctx.createRadialGradient(W * 0.82, H * 0.1, 0, W * 0.82, H * 0.1, W * 0.85);
+  glowA.addColorStop(0, hexToRgba(accent.border, 0.35));
+  glowA.addColorStop(1, 'rgba(11,17,32,0)');
+  ctx.fillStyle = glowA;
+  ctx.fillRect(0, 0, W, H);
+  const glowB = ctx.createRadialGradient(W * 0.12, H * 0.92, 0, W * 0.12, H * 0.92, W * 0.7);
+  glowB.addColorStop(0, hexToRgba(accent.border, 0.18));
+  glowB.addColorStop(1, 'rgba(11,17,32,0)');
+  ctx.fillStyle = glowB;
+  ctx.fillRect(0, 0, W, H);
+
+  // Card frame: translucent glassmorphism panel with a soft accent-colored halo.
+  const pad = 64;
+  ctx.save();
+  ctx.shadowColor = hexToRgba(accent.border, 0.45);
+  ctx.shadowBlur = 70;
+  drawRoundRect(ctx, pad, pad, W - pad * 2, H - pad * 2, 44);
+  ctx.fillStyle = 'rgba(26, 35, 56, 0.55)';
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = accent.border;
+  ctx.stroke();
+  ctx.restore();
+
+  const contentX = pad + 64;
+  const contentW = W - contentX * 2;
+  const centerX = W / 2;
+  let y = pad + 130;
+
+  // Logo lockup (left-aligned): gold "C" badge + wordmark + tagline.
+  ctx.beginPath();
+  ctx.arc(contentX + 32, y, 32, 0, Math.PI * 2);
+  ctx.fillStyle = '#c99a3c';
+  ctx.fill();
+  ctx.fillStyle = '#0b1120';
+  ctx.font = '700 34px "Playfair Display", Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('T', contentX + 32, y + 3);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#c99a3c';
+  ctx.font = '700 40px "Playfair Display", Georgia, serif';
+  ctx.fillText('Trame', contentX + 82, y - 6);
+  ctx.fillStyle = '#9aa3b8';
+  ctx.font = '600 20px "Inter", sans-serif';
+  ctx.fillText('C H A Q U E   M O T   C A C H E   U N   L I E N', contentX + 82, y + 26);
+
+  y += 140;
+
+  // Context badge pill (chapter/level or Défi du Jour + date), centered.
+  const badgeLabel = params.contextLabel.toUpperCase();
+  ctx.font = '700 24px "Inter", sans-serif';
+  const badgeTextW = ctx.measureText(badgeLabel).width;
+  const badgeW = badgeTextW + 64;
+  const badgeH = 56;
+  drawRoundRect(ctx, centerX - badgeW / 2, y, badgeW, badgeH, badgeH / 2);
+  ctx.fillStyle = hexToRgba(accent.border, 0.18);
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = accent.border;
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badgeLabel, centerX, y + badgeH / 2 + 2);
+
+  y += badgeH + 60;
+
+  // Puzzle title, wrapped up to 2 lines.
+  ctx.font = '700 56px "Playfair Display", Georgia, serif';
+  ctx.fillStyle = '#f5f1e6';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const titleLines = wrapCanvasText(ctx, params.puzzle.title, contentW - 40).slice(0, 2);
+  titleLines.forEach((line, i) => {
+    ctx.fillText(line, centerX, y + i * 66);
+  });
+  y += titleLines.length * 66 + 70;
+
+  // Result grid: one row per guess, 4 squares colored by each word's own category difficulty
+  // — a wrong guess naturally shows a mix of colors, exactly like the text/emoji share.
+  const wordDifficulty = new Map<string, 'easy' | 'medium' | 'hard' | 'tricky'>();
+  params.puzzle.cats.forEach((cat) => {
+    cat.words.forEach((w) => wordDifficulty.set(w, cat.difficulty));
+  });
+
+  const squareSize = 84;
+  const squareGap = 20;
+  const gridW = squareSize * 4 + squareGap * 3;
+  const gridStartX = centerX - gridW / 2;
+  const rows = params.guesses.slice(0, 8);
+
+  rows.forEach((guess, rowIdx) => {
+    guess.forEach((word, colIdx) => {
+      const diff = wordDifficulty.get(word) || 'easy';
+      const sx = gridStartX + colIdx * (squareSize + squareGap);
+      const sy = y + rowIdx * (squareSize + squareGap);
+      drawRoundRect(ctx, sx, sy, squareSize, squareSize, 18);
+      ctx.fillStyle = DIFFICULTY_SQUARE_COLORS[diff];
+      ctx.fill();
+    });
+  });
+  y += rows.length * (squareSize + squareGap) + 50;
+
+  // Result headline.
+  ctx.font = '700 46px "Playfair Display", Georgia, serif';
+  ctx.fillStyle = params.resultStatus === 'won' ? '#f5f1e6' : '#f5f1e6';
+  const headline =
+    params.resultStatus === 'won'
+      ? `Bravo ! Résolu en ${params.guesses.length} essai${params.guesses.length > 1 ? 's' : ''}`
+      : 'Défaite honorable sur cette grille';
+  wrapCanvasText(ctx, headline, contentW - 40)
+    .slice(0, 2)
+    .forEach((line, i) => {
+      y += i === 0 ? 0 : 56;
+      ctx.fillText(line, centerX, y);
+    });
+  y += 80;
+
+  // Stat chips: erreurs always, then temps+score (daily) or tentatives (campaign).
+  const chips: { value: string; label: string; highlight?: boolean }[] = [
+    { value: String(4 - params.lives), label: 'ERREURS' },
+  ];
+  if (params.gameMode === 'daily') {
+    chips.push({ value: params.timerSeconds ? formatShareTime(params.timerSeconds) : '--:--', label: 'TEMPS' });
+    if (params.dailyRunResult) {
+      chips.push({
+        value: String(Math.round(params.dailyRunResult.score)),
+        label: params.dailyRunResult.flawless ? 'SCORE ✦' : 'SCORE',
+        highlight: true,
+      });
+    }
+  } else {
+    chips.push({ value: String(params.guesses.length), label: 'TENTATIVES' });
+  }
+
+  const chipGap = 24;
+  const chipW = (contentW - chipGap * (chips.length - 1)) / chips.length;
+  const chipH = 130;
+  chips.forEach((chip, i) => {
+    const cx = contentX + i * (chipW + chipGap);
+    drawRoundRect(ctx, cx, y, chipW, chipH, 20);
+    ctx.fillStyle = chip.highlight ? hexToRgba(accent.border, 0.16) : 'rgba(255,255,255,0.05)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = chip.highlight ? accent.border : 'rgba(255,255,255,0.1)';
+    ctx.stroke();
+
+    ctx.font = '800 40px "Inter", sans-serif';
+    ctx.fillStyle = chip.highlight ? accent.border : '#f5f1e6';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(chip.value, cx + chipW / 2, y + chipH / 2 + 4);
+
+    ctx.font = '700 18px "Inter", sans-serif';
+    ctx.fillStyle = '#9aa3b8';
+    ctx.fillText(chip.label, cx + chipW / 2, y + chipH / 2 + 40);
+  });
+
+  // CTA, anchored near the bottom of the card regardless of how tall the content above was.
+  const ctaY = H - pad - 80;
+  ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(contentX, ctaY - 36);
+  ctx.lineTo(W - contentX, ctaY - 36);
+  ctx.stroke();
+  ctx.font = '600 26px "Inter", sans-serif';
+  ctx.fillStyle = '#9aa3b8';
+  ctx.textAlign = 'center';
+  ctx.fillText('Jouez sur Trame !', centerX, ctaY);
+
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
+};
+
+const formatShareTime = (totalSeconds: number): string => {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 };
 
 const normalizeText = (text: string): string => {
@@ -1188,10 +1606,20 @@ export default function App() {
   const getCellThemeStyles = (
     isSelectedCell: boolean,
     isShakingCell: boolean,
-    chapterId?: number | null,
+    cellAccent?: { border: string; bg: string; glow: string } | null,
   ): { className: string; style?: React.CSSProperties } => {
     if (isShakingCell) {
-      return { className: 'animate-shake border-rose-500 bg-rose-500/10 text-rose-400 font-bold' };
+      // Same glow-border language as a normal selection (translucent fill + soft halo), just
+      // recolored to the error accent for the duration of the shake — no flat/opaque red fill.
+      return {
+        className: 'animate-shake rounded-xl text-white backdrop-blur-sm font-bold',
+        style: {
+          backgroundColor: ERROR_GLOW_ACCENT.bg,
+          borderWidth: '2px',
+          borderColor: ERROR_GLOW_ACCENT.border,
+          boxShadow: `0 0 18px ${ERROR_GLOW_ACCENT.glow}`,
+        },
+      };
     }
 
     const skin = profile.selectedSkin || 'classic';
@@ -1226,9 +1654,10 @@ export default function App() {
     }
 
     // "Illustrated book" direction: glassmorphism cards, structurally identical across every
-    // chapter. Unselected look never changes; selected look pulls its border/fill/glow color
-    // from CHAPTER_CELL_ACCENTS so each chapter gets its own tint without duplicating the effect.
-    const accent = chapterId ? CHAPTER_CELL_ACCENTS[chapterId] : undefined;
+    // chapter (or the Daily Challenge). Unselected look never changes; selected look pulls its
+    // border/fill/glow color from the resolved accent (CHAPTER_CELL_ACCENTS or
+    // DAILY_CHALLENGE_ACCENT) so each context gets its own tint without duplicating the effect.
+    const accent = cellAccent;
 
     if (accent) {
       if (isSelectedCell) {
@@ -1284,20 +1713,18 @@ export default function App() {
     return saved ? parseInt(saved, 10) : null;
   });
 
-  // Which level-picker stepper badge is currently hovered (desktop), for its floating
-  // detail tooltip. Not persisted - purely transient hover UI state.
-  const [hoveredStepLevelId, setHoveredStepLevelId] = useState<number | null>(null);
-
   // Active puzzle based on mode
   const campaignPuzzle = PUZZLES[activePuzzleIndex] || PUZZLES[0];
 
   // --- Daily Challenge Deterministic Setup ---
-  const today = new Date();
-  const dateStr = today.toISOString().split('T')[0]; // YYYY-MM-DD
-  const dayHash = today.getDate() + (today.getMonth() + 1) * 31 + today.getFullYear();
-  // Select daily puzzle deterministically
-  const dailyPuzzleId = (dayHash % 25) + 1; // 1 to 25
-  const dailyPuzzle = PUZZLES.find((p) => p.id === dailyPuzzleId) || PUZZLES[0];
+  // Recomputed on every render (so on every page load) straight from the real Europe/Paris
+  // calendar date — the grid rotates automatically at midnight Paris time, no redeploy or
+  // server push involved. dailyPuzzle is drawn from its own pool (dailyPuzzles.ts), never
+  // from the campaign pool, so the two never overlap.
+  const dateStr = getParisDateStr();
+  const dayIndex = daysSinceEpoch(dateStr);
+  const dailyPuzzle =
+    DAILY_PUZZLES[pickDailyPoolIndex(DAILY_PUZZLES.length, dayIndex)] || DAILY_PUZZLES[0];
 
   // Current active puzzle object
   const puzzle = gameMode === 'campaign' ? campaignPuzzle : dailyPuzzle;
@@ -1309,35 +1736,28 @@ export default function App() {
   // (no chapter chosen yet) falls back to the neutral default nebula, not a stale chapter.
   const displayChapterId = gameMode === 'campaign' ? selectedCampaignChapterId : puzzle.chapterId;
 
-  // Previous/next level within the current chapter only, for the level-picker's side
-  // preview cards (and their narrow-screen text-link fallback). Never crosses into an
-  // adjacent chapter.
-  const chapterLevelPuzzles =
-    gameMode === 'campaign' && selectedCampaignChapterId !== null
-      ? PUZZLES.filter((p) => p.chapterId === selectedCampaignChapterId)
-      : [];
-  const currentLevelIdxInChapter = chapterLevelPuzzles.findIndex(
-    (p) => p.id === selectedCampaignLevelId,
-  );
-  const prevLevelPuzzle =
-    currentLevelIdxInChapter > 0 ? chapterLevelPuzzles[currentLevelIdxInChapter - 1] : null;
-  const nextLevelPuzzle =
-    currentLevelIdxInChapter >= 0 && currentLevelIdxInChapter < chapterLevelPuzzles.length - 1
-      ? chapterLevelPuzzles[currentLevelIdxInChapter + 1]
-      : null;
-  const nextLevelLocked =
-    currentLevelIdxInChapter >= 0
-      ? !isLevelCompleted(chapterLevelPuzzles[currentLevelIdxInChapter].id)
-      : true;
+  // The glassmorphism accent driving this gameplay screen: the Daily Challenge's own ruby
+  // everywhere a chapter's own accent would normally apply (word-cell selection, nebula,
+  // corner illustration), falling back to the browsed/played chapter's accent in campaign mode.
+  const gameplayAccent =
+    gameMode === 'daily'
+      ? DAILY_CHALLENGE_ACCENT
+      : CHAPTER_CELL_ACCENTS[displayChapterId || 1] || CHAPTER_CELL_ACCENTS[1];
 
   // Instant, in-place level switch (no reload): resets selection, loads the target
-  // puzzle, and keeps the current chapter untouched. Shared by the level grid, the
-  // side preview cards, and their narrow-screen text-link fallback.
+  // puzzle, and keeps the current chapter untouched. Used by the level-picker's cards.
   const goToLevel = (target: Puzzle) => {
     playSfx(320, 'sine', 0.08);
     setSelectedWords([]);
     setActivePuzzleIndex(PUZZLES.findIndex((item) => item.id === target.id));
     setSelectedCampaignLevelId(target.id);
+    // Reset gameEnded/resultStatus synchronously (matching whatever the async load
+    // effect will confirm a moment later) instead of leaving the PREVIOUS level's
+    // stale value in place for one extra render, which would otherwise briefly show
+    // the wrong header/victory board before the effect catches up.
+    const targetAlreadyCompleted = isLevelCompleted(target.id);
+    setGameEnded(targetAlreadyCompleted);
+    setResultStatus(targetAlreadyCompleted ? 'won' : null);
     localStorage.setItem('connexions_selected_level', target.id.toString());
     setTimeout(() => {
       const el =
@@ -1405,6 +1825,9 @@ export default function App() {
   const [showRules, setShowRules] = useState<boolean>(false);
   const [showHistory, setShowHistory] = useState<boolean>(false);
   const [shakingCells, setShakingCells] = useState<string[]>([]);
+  // Which "chances restantes" dot (1-4) just got extinguished, so it can pulse the error
+  // accent briefly before settling into its dimmed/empty look — mirrors the card/banner shake.
+  const [lostLifePoint, setLostLifePoint] = useState<number | null>(null);
   const [hintAvailable, setHintAvailable] = useState<boolean>(true);
   const [hintText, setHintText] = useState<string | null>(null);
 
@@ -1424,13 +1847,24 @@ export default function App() {
   // Live score board for the Daily Challenge
   interface LeaderboardEntry {
     name: string;
-    time: number; // in seconds
-    guessesCount: number;
+    timeMs: number; // exact completion time, milliseconds
+    errors: number;
+    score: number; // computeDailyScore(errors, timeMs), floored at 0
+    flawless: boolean; // errors === 0 — drives the "sans-faute" badge/bonus
     date: string;
+    submittedAt: number; // Date.now() at submission — tie-breaker when scores collide
     isUser?: boolean;
   }
 
   const [dailyLeaderboard, setDailyLeaderboard] = useState<LeaderboardEntry[]>([]);
+  // Snapshot of the current player's own just-submitted run, for the victory screen's score
+  // stat box — `startedAt` keeps ticking as a live timestamp, so the score itself must be
+  // captured once at submission time rather than recomputed on every later render.
+  const [dailyRunResult, setDailyRunResult] = useState<{
+    score: number;
+    errors: number;
+    flawless: boolean;
+  } | null>(null);
 
   // Sound effects Web Audio synth helper
   const playSfx = (freq: number, type: OscillatorType = 'sine', duration = 0.08, vol = 0.08) => {
@@ -1685,9 +2119,13 @@ export default function App() {
   useEffect(() => {
     const boardKey = `connexions_leaderboard_${dateStr}`;
     const savedBoard = localStorage.getItem(boardKey);
+    const parsed: LeaderboardEntry[] | null = savedBoard ? JSON.parse(savedBoard) : null;
+    // Guard against a stale pre-score-system board still sitting in localStorage from an
+    // earlier version of the app (old shape had `time`/`guessesCount`, no `score`).
+    const isValidShape = !!parsed && parsed.every((e) => typeof e.score === 'number');
 
-    if (savedBoard) {
-      setDailyLeaderboard(JSON.parse(savedBoard));
+    if (parsed && isValidShape) {
+      setDailyLeaderboard(parsed);
     } else {
       // Deterministic seed generation of French players for the day
       const namesPool = [
@@ -1705,32 +2143,34 @@ export default function App() {
         'Clémentine',
       ];
 
-      // Shuffle name pool deterministically according to today's date hash
+      // Shuffle name pool deterministically according to today's date index
       const seededScores: LeaderboardEntry[] = [];
       const count = 5;
 
       for (let i = 0; i < count; i++) {
-        // Compute pseudo random index based on date hash
-        const nameIdx = (dayHash + i * 7) % namesPool.length;
-        // Compute completion times in seconds (e.g. from 48 seconds up to 210 seconds)
-        const timeSec = 52 + ((dayHash * (i + 1)) % 138);
-        const guessCount = 4 + (i % 3);
+        const nameIdx = (dayIndex + i * 7) % namesPool.length;
+        // Plausible completion times (52s to 190s) and error counts (0 to 2), still
+        // deterministic per day so every visitor sees the same mock board.
+        const timeMs = (52 + ((dayIndex * (i + 1)) % 138)) * 1000 + ((dayIndex * 37 + i) % 1000);
+        const errors = (dayIndex + i * 5) % 3;
 
         seededScores.push({
           name: namesPool[nameIdx],
-          time: timeSec,
-          guessesCount: guessCount,
+          timeMs,
+          errors,
+          score: computeDailyScore(errors, timeMs),
+          flawless: errors === 0,
           date: dateStr,
+          submittedAt: i,
           isUser: false,
         });
       }
 
-      // Sort scores best time first
-      seededScores.sort((a, b) => a.time - b.time);
-      setDailyLeaderboard(seededScores);
-      localStorage.setItem(boardKey, JSON.stringify(seededScores));
+      const sorted = sortLeaderboardEntries(seededScores);
+      setDailyLeaderboard(sorted);
+      localStorage.setItem(boardKey, JSON.stringify(sorted));
     }
-  }, [dateStr, dayHash]);
+  }, [dateStr, dayIndex]);
 
   // Handle player name save
   const handleSavePlayerName = (nameInput: string) => {
@@ -1873,6 +2313,7 @@ export default function App() {
           setTimerRunning(false);
           setStartedAt(null);
           setDailyStarted(false);
+          setDailyRunResult(null);
           setStatusMessage({
             text: '🔴 Mode Défi du jour actif ! Cliquez sur Commencer pour lancer le chrono.',
             type: 'info',
@@ -2055,6 +2496,33 @@ export default function App() {
     }
   };
 
+  // Builds today's leaderboard entry for the current player and persists it — shared by every
+  // win/DNF path (grid guess or typed final-category answer) so the score formula and storage
+  // shape only live in one place. `errors` is the exact mistake count (4 - lives at the moment
+  // of finishing); `won` controls the display name suffix and whether the sans-faute bonus can
+  // apply (a DNF is never flawless, even with 0 mistakes recorded before running out of lives).
+  const submitDailyLeaderboardEntry = (errors: number, won: boolean) => {
+    const timeMs = startedAt ? Date.now() - startedAt : 0;
+    const boardKey = `connexions_leaderboard_${dateStr}`;
+    const currentBoard: LeaderboardEntry[] = JSON.parse(localStorage.getItem(boardKey) || '[]');
+
+    const userEntry: LeaderboardEntry = {
+      name: `${playerName} (${won ? 'Vous' : 'Échec'})`,
+      timeMs,
+      errors,
+      score: won ? computeDailyScore(errors, timeMs) : 0,
+      flawless: won && errors === 0,
+      date: dateStr,
+      submittedAt: Date.now(),
+      isUser: true,
+    };
+
+    const newBoard = sortLeaderboardEntries([...currentBoard, userEntry]).slice(0, 7);
+    setDailyLeaderboard(newBoard);
+    localStorage.setItem(boardKey, JSON.stringify(newBoard));
+    setDailyRunResult({ score: userEntry.score, errors, flawless: userEntry.flawless });
+  };
+
   const handleSubmitChallengeAnswer = (e: React.FormEvent) => {
     e.preventDefault();
     handleUserGestureAudioTrigger();
@@ -2097,29 +2565,15 @@ export default function App() {
         }
       } else {
         // Daily Challenge victory
-        const boardKey = `connexions_leaderboard_${dateStr}`;
-        const currentBoard: LeaderboardEntry[] = JSON.parse(localStorage.getItem(boardKey) || '[]');
-
-        const playerTime = timerSeconds;
-        const userEntry: LeaderboardEntry = {
-          name: `${playerName} (Vous)`,
-          time: playerTime,
-          guessesCount: guesses.length + 1,
-          date: dateStr,
-          isUser: true,
-        };
-
-        const newBoard = [...currentBoard, userEntry];
-        newBoard.sort((a, b) => a.time - b.time);
-        const croppedBoard = newBoard.slice(0, 7);
-        setDailyLeaderboard(croppedBoard);
-        localStorage.setItem(boardKey, JSON.stringify(croppedBoard));
+        submitDailyLeaderboardEntry(4 - lives, true);
       }
     } else {
       // Wrong answer
       playOneAwaySfx();
       const nextLives = lives - 1;
       setLives(nextLives);
+      setLostLifePoint(lives);
+      setTimeout(() => setLostLifePoint(null), 500);
       setChallengeValue('');
       setIsChallengeShaking(true);
       setTimeout(() => setIsChallengeShaking(false), 560);
@@ -2137,23 +2591,10 @@ export default function App() {
         updateProfileOnGameFinished(false, false, guesses.length + 1);
 
         if (gameMode === 'daily') {
-          const boardKey = `connexions_leaderboard_${dateStr}`;
-          const currentBoard: LeaderboardEntry[] = JSON.parse(
-            localStorage.getItem(boardKey) || '[]',
-          );
-          const userEntry: LeaderboardEntry = {
-            name: `${playerName} (Échec)`,
-            time: 9999,
-            guessesCount: guesses.length + 1,
-            date: dateStr,
-            isUser: true,
-          };
-          const newBoard = [...currentBoard, userEntry].sort((a, b) => a.time - b.time).slice(0, 7);
-          setDailyLeaderboard(newBoard);
-          localStorage.setItem(boardKey, JSON.stringify(newBoard));
+          submitDailyLeaderboardEntry(4 - nextLives, false);
         }
       } else {
-        setStatusMessage({ text: 'Pas tout à fait, réessayez !', type: 'warning' });
+        setStatusMessage({ text: 'Pas tout à fait, réessayez !', type: 'error' });
       }
     }
   };
@@ -2174,9 +2615,9 @@ export default function App() {
 
     if (isAlreadyGuessed) {
       playSfx(160, 'sawtooth', 0.15);
-      setStatusMessage({ text: 'Combinaison déjà essayée !', type: 'warning' });
+      setStatusMessage({ text: 'Combinaison déjà essayée !', type: 'error' });
       setShakingCells(selectedWords);
-      setTimeout(() => setShakingCells([]), 600);
+      setTimeout(() => setShakingCells([]), 400);
       return;
     }
 
@@ -2227,28 +2668,7 @@ export default function App() {
           }
         } else {
           // It is a Daily Challenge victory! Register user on today's leaderboard
-          const boardKey = `connexions_leaderboard_${dateStr}`;
-          const currentBoard: LeaderboardEntry[] = JSON.parse(
-            localStorage.getItem(boardKey) || '[]',
-          );
-
-          // Inject user run
-          const playerTime = timerSeconds;
-          const userEntry: LeaderboardEntry = {
-            name: `${playerName} (Vous)`,
-            time: playerTime,
-            guessesCount: newGuesses.length,
-            date: dateStr,
-            isUser: true,
-          };
-
-          const newBoard = [...currentBoard, userEntry];
-          newBoard.sort((a, b) => a.time - b.time);
-
-          // Restrict to top 6
-          const croppedBoard = newBoard.slice(0, 7);
-          setDailyLeaderboard(croppedBoard);
-          localStorage.setItem(boardKey, JSON.stringify(croppedBoard));
+          submitDailyLeaderboardEntry(4 - lives, true);
         }
       }
     } else {
@@ -2261,15 +2681,17 @@ export default function App() {
 
       const nextLives = lives - 1;
       setLives(nextLives);
+      setLostLifePoint(lives);
+      setTimeout(() => setLostLifePoint(null), 500);
       setShakingCells(selectedWords);
-      setTimeout(() => setShakingCells([]), 600);
+      setTimeout(() => setShakingCells([]), 400);
 
       if (maxOverlap === 3) {
         playOneAwaySfx();
-        setStatusMessage({ text: 'Presque ! Un seul mot vous échappe', type: 'warning' });
+        setStatusMessage({ text: 'Un mot de trop ! Vous y êtes presque', type: 'error' });
       } else if (maxOverlap === 2) {
         playFailureSfx();
-        setStatusMessage({ text: 'Vous avez trouvé la moitié', type: 'warning' });
+        setStatusMessage({ text: 'Vous avez trouvé la moitié', type: 'error' });
       } else {
         playFailureSfx();
         setStatusMessage({ text: 'Vous êtes loin du compte', type: 'error' });
@@ -2286,20 +2708,7 @@ export default function App() {
 
         if (gameMode === 'daily') {
           // Register DNF (did not finish) or last place in leaderboard
-          const boardKey = `connexions_leaderboard_${dateStr}`;
-          const currentBoard: LeaderboardEntry[] = JSON.parse(
-            localStorage.getItem(boardKey) || '[]',
-          );
-          const userEntry: LeaderboardEntry = {
-            name: `${playerName} (Échec)`,
-            time: 9999,
-            guessesCount: newGuesses.length,
-            date: dateStr,
-            isUser: true,
-          };
-          const newBoard = [...currentBoard, userEntry].sort((a, b) => a.time - b.time).slice(0, 7);
-          setDailyLeaderboard(newBoard);
-          localStorage.setItem(boardKey, JSON.stringify(newBoard));
+          submitDailyLeaderboardEntry(4 - nextLives, false);
         }
       }
     }
@@ -2442,9 +2851,9 @@ export default function App() {
   };
 
   // Share score generator
-  const handleShareScoreCopy = () => {
-    playSfx(500, 'sine', 0.12);
-
+  // Plain-text fallback shared by the clipboard fallback and the Web Share `text` field —
+  // same Wordle-style emoji grid the app has always produced.
+  const buildShareText = (): string => {
     let rowsString = '';
     guesses.forEach((g) => {
       const rowEmojis = g.map((word) => {
@@ -2471,24 +2880,118 @@ export default function App() {
 
     const header =
       gameMode === 'campaign'
-        ? `Connexions de Mots • Chapitre ${Math.ceil(puzzle.id / 5)} - Niveau ${((puzzle.id - 1) % 5) + 1}\n`
-        : `Connexions de Mots • Défi du Jour du ${dateStr}\n`;
+        ? `Trame • Chapitre ${Math.ceil(puzzle.id / 5)} - Niveau ${((puzzle.id - 1) % 5) + 1}\n`
+        : `Trame • Défi du Jour du ${dateStr}\n`;
 
     const stats =
       resultStatus === 'won'
-        ? `Résolu en ${guesses.length} essai(s) ! 🏆 ${gameMode === 'daily' ? `Temps : ${formatTime(timerSeconds)}` : ''}`
+        ? `Résolu en ${guesses.length} essai(s) ! 🏆 ${
+            gameMode === 'daily'
+              ? `Temps : ${formatTime(timerSeconds)} • Score : ${
+                  dailyRunResult ? Math.round(dailyRunResult.score) : '-'
+                }`
+              : ''
+          }`
         : `Défaite honorable sur ce niveau d'élite. 🧠`;
 
-    const shareText = `${header}${rowsString}${stats}\nJouez sur Connexions de Mots !`;
+    return `${header}${rowsString}${stats}\nJouez sur Trame !`;
+  };
 
+  // Last-resort fallback: copies the text result, used when native share is unavailable, is
+  // rejected for a reason other than the user cancelling, or when the canvas image itself
+  // couldn't be generated at all.
+  const copyResultTextToClipboard = () => {
     navigator.clipboard
-      .writeText(shareText)
+      .writeText(buildShareText())
       .then(() => {
         setStatusMessage({ text: 'Score copié dans le presse-papier !', type: 'success' });
       })
       .catch(() => {
         setStatusMessage({ text: 'Erreur lors de la copie du score.', type: 'error' });
       });
+  };
+
+  // Cache key covers everything that would change the rendered image; regenerating is cheap
+  // to detect but not free to run, so this avoids re-drawing the same card on a second click.
+  const resultImageCacheRef = useRef<{ key: string; blob: Blob } | null>(null);
+
+  const getResultImageBlob = async (): Promise<Blob | null> => {
+    const key = `${puzzle.id}|${gameMode}|${resultStatus}|${guesses.length}|${lives}|${dailyRunResult?.score ?? ''}`;
+    if (resultImageCacheRef.current?.key === key) {
+      return resultImageCacheRef.current.blob;
+    }
+    const contextLabel =
+      gameMode === 'campaign'
+        ? `${CHAPTERS.find((c) => c.id === puzzle.chapterId)?.name || `Chapitre ${puzzle.chapterId}`} • Niveau ${puzzle.levelId}`
+        : `Défi du Jour • ${dateStr}`;
+
+    const blob = await generateResultShareImage({
+      gameMode: gameMode === 'daily' ? 'daily' : 'campaign',
+      resultStatus,
+      guesses,
+      puzzle,
+      lives,
+      dateStr,
+      timerSeconds,
+      dailyRunResult,
+      accent: gameplayAccent,
+      contextLabel,
+    });
+    if (blob) {
+      resultImageCacheRef.current = { key, blob };
+    }
+    return blob;
+  };
+
+  // Native share sheet with the generated image attached (Web Share API Level 2, `files`).
+  // Falls back to the clipboard text when the API/file sharing isn't supported, or when
+  // sharing fails for any reason other than the user simply dismissing the sheet.
+  const handleNativeShareResult = async () => {
+    playSfx(500, 'sine', 0.12);
+    const blob = await getResultImageBlob();
+
+    if (blob && typeof navigator.share === 'function') {
+      const file = new File([blob], `trame-resultat-${dateStr}.png`, { type: 'image/png' });
+      const canShareFiles =
+        typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+
+      if (canShareFiles) {
+        try {
+          await navigator.share({ files: [file], title: 'Trame', text: buildShareText() });
+          return;
+        } catch (err: any) {
+          if (err?.name === 'AbortError') return; // user dismissed the sheet — not an error
+          // any other failure falls through to the clipboard fallback below
+        }
+      }
+    }
+
+    copyResultTextToClipboard();
+  };
+
+  // Universal fallback button: always available (desktop included), saves the same PNG the
+  // share sheet would send — handy for apps like Instagram/TikTok that want an upload from
+  // the gallery rather than a direct share target.
+  const handleDownloadResultImage = async () => {
+    playSfx(420, 'sine', 0.1);
+    const blob = await getResultImageBlob();
+    if (!blob) {
+      setStatusMessage({
+        text: "Impossible de générer l'image, résultat copié à la place.",
+        type: 'error',
+      });
+      copyResultTextToClipboard();
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `trame-resultat-${dateStr}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setStatusMessage({ text: 'Image téléchargée !', type: 'success' });
   };
 
   // Switches the top-level header tab, keeping gameMode in sync for the campaign/daily play areas.
@@ -2513,7 +3016,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F6F5F0] text-neutral-900 pb-16 flex flex-col items-center">
       {/* 1. Global Navigation Bar Header ("illustrated book" art direction) */}
-      <nav className="w-full bg-navy border-b border-navy-border px-4 sm:px-6 py-3 sticky top-0 z-40 font-sans">
+      <nav className="w-full bg-navy/95 backdrop-blur-sm border-b border-white/10 px-4 sm:px-6 py-3 sticky top-0 z-40 font-sans">
         <div className="max-w-7xl mx-auto flex flex-wrap sm:flex-nowrap items-center justify-between gap-y-2 gap-x-4">
           {/* Logo */}
           <div
@@ -2522,11 +3025,11 @@ export default function App() {
             title="Retour à l'accueil"
           >
             <div className="w-9 h-9 rounded-full bg-gold flex items-center justify-center text-navy font-editorial font-bold text-lg shrink-0">
-              C
+              T
             </div>
             <div className="leading-tight">
               <div className="font-editorial font-bold text-lg text-gold tracking-wide">
-                Connexions
+                Trame
               </div>
               <div className="text-[8px] text-navy-muted uppercase tracking-[0.15em] font-sans font-semibold -mt-0.5">
                 Chaque mot cache un lien
@@ -2549,7 +3052,7 @@ export default function App() {
                 onClick={() => navigateTo(tab.id)}
                 className={`px-4 py-2 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                   activeSection === tab.id
-                    ? 'bg-navy-light text-navy-text'
+                    ? 'bg-navy-light/60 border border-white/10 text-navy-text'
                     : 'text-navy-muted hover:text-navy-text'
                 }`}
               >
@@ -2657,7 +3160,7 @@ export default function App() {
                 playSfx(380, 'sine', 0.1);
                 setShowProfile(true);
               }}
-              className="flex items-center gap-1.5 bg-navy-light hover:bg-navy-border pl-1 pr-2.5 py-1 rounded-full text-xs font-semibold text-navy-text transition-all active:scale-95 cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 bg-navy-light/60 hover:bg-navy-light/80 border border-white/10 pl-1 pr-2.5 py-1 rounded-full text-xs font-semibold text-navy-text transition-all active:scale-95 cursor-pointer shrink-0"
               title="Ouvrir mon Espace Profil"
             >
               <span
@@ -2688,7 +3191,7 @@ export default function App() {
               onClick={() => navigateTo(tab.id)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                 activeSection === tab.id
-                  ? 'bg-navy-light text-navy-text'
+                  ? 'bg-navy-light/60 border border-white/10 text-navy-text'
                   : 'text-navy-muted hover:text-navy-text'
               }`}
             >
@@ -2832,349 +3335,579 @@ export default function App() {
 
         {/* Play game section */}
         {(activeSection === 'campaign' || activeSection === 'daily') && (
-          <div className="w-full flex items-start justify-center gap-3">
-            {/* Previous-level preview card: only on wide screens, chapter-scoped, level-picker only */}
-            {gameMode === 'campaign' && selectedCampaignChapterId !== null && (
-              <button
-                onClick={() => prevLevelPuzzle && goToLevel(prevLevelPuzzle)}
-                disabled={!prevLevelPuzzle}
-                title={
-                  prevLevelPuzzle
-                    ? `Niveau ${prevLevelPuzzle.levelId} : ${prevLevelPuzzle.title}`
-                    : undefined
-                }
-                className={`hidden min-[1300px]:flex flex-col justify-between shrink-0 w-[150px] h-[104px] rounded-xl p-3 text-left bg-navy-light/50 backdrop-blur-sm border border-white/10 transition-all duration-200 ease-out sticky top-[340px] ${
-                  prevLevelPuzzle
-                    ? 'hover:border-white/25 cursor-pointer'
-                    : 'opacity-40 cursor-not-allowed'
-                }`}
+          <div className="w-full lg:max-w-4xl xl:max-w-6xl mx-auto flex flex-col items-center bg-[#0A0A0A] rounded-2xl p-4 sm:p-6">
+            {/* Dynamic mode interface */}
+            {/* eslint-disable-next-line no-constant-condition -- hearts-blocking screen is disabled while campaign lives are unlimited (see line ~1072) */}
+            {gameMode === 'campaign' && false ? (
+              /* BLOCKED NO HEARTS SCREEN */
+              <motion.div
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="w-full bg-white border border-rose-225 rounded-3xl p-8 shadow-md text-center flex flex-col items-center"
               >
-                <span className="text-[9px] uppercase tracking-widest font-bold text-navy-muted">
-                  {prevLevelPuzzle ? `Niveau ${prevLevelPuzzle.levelId}` : 'Niveau précédent'}
+                <div className="bg-rose-100 text-rose-600 p-4 rounded-full mb-4">
+                  <Heart className="w-12 h-12 text-rose-600 fill-rose-600 animate-pulse" />
+                </div>
+                <span className="text-[10px] font-mono uppercase bg-rose-600 text-white px-2.5 py-0.5 rounded-full font-bold mb-2">
+                  🔒 Accès Bloqué
                 </span>
-                <span className="font-sans font-bold text-xs text-navy-text truncate">
-                  {prevLevelPuzzle ? prevLevelPuzzle.title : '—'}
-                </span>
-                <span className="text-navy-muted text-sm">←</span>
-              </button>
-            )}
+                <h2 className="font-serif font-black text-2xl text-neutral-900 leading-tight">
+                  Épuisement des Cœurs Globaux !
+                </h2>
+                <p className="text-neutral-600 text-xs mt-3 italic max-w-md">
+                  Toutes vos forces de campagne littéraire se sont évanouies. Vous devez attendre
+                  pour que vos cœurs se régénèrent afin de repartir à l'écriture.
+                </p>
 
-            <div className="w-full lg:max-w-4xl xl:max-w-6xl flex flex-col items-center bg-[#0A0A0A] rounded-2xl p-4 sm:p-6">
-              {/* Dynamic mode interface */}
-              {/* eslint-disable-next-line no-constant-condition -- hearts-blocking screen is disabled while campaign lives are unlimited (see line ~1072) */}
-              {gameMode === 'campaign' && false ? (
-                /* BLOCKED NO HEARTS SCREEN */
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  className="w-full bg-white border border-rose-225 rounded-3xl p-8 shadow-md text-center flex flex-col items-center"
-                >
-                  <div className="bg-rose-100 text-rose-600 p-4 rounded-full mb-4">
-                    <Heart className="w-12 h-12 text-rose-600 fill-rose-600 animate-pulse" />
+                <div className="mt-6 bg-rose-50 border border-rose-150 rounded-2xl p-5 w-full max-w-sm flex flex-col items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-neutral-600 font-bold font-mono">Statut :</span>
+                    <span className="text-[10.5px] uppercase font-mono tracking-wider font-extrabold text-rose-600 animate-pulse">
+                      En recharge...
+                    </span>
                   </div>
-                  <span className="text-[10px] font-mono uppercase bg-rose-600 text-white px-2.5 py-0.5 rounded-full font-bold mb-2">
-                    🔒 Accès Bloqué
-                  </span>
-                  <h2 className="font-serif font-black text-2xl text-neutral-900 leading-tight">
-                    Épuisement des Cœurs Globaux !
-                  </h2>
-                  <p className="text-neutral-600 text-xs mt-3 italic max-w-md">
-                    Toutes vos forces de campagne littéraire se sont évanouies. Vous devez attendre
-                    pour que vos cœurs se régénèrent afin de repartir à l'écriture.
+
+                  <div className="flex gap-1.5">
+                    {[1, 2, 3].map((hIdx) => (
+                      <Heart key={hIdx} className="w-6 h-6 text-neutral-300 fill-neutral-200" />
+                    ))}
+                  </div>
+
+                  <div className="text-sm font-mono mt-2 text-neutral-700 font-bold">
+                    Prochain cœur dans :{' '}
+                    <span className="text-rose-600 font-black animate-pulse text-lg">
+                      {getRegenCountdown()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-8 flex flex-col items-center gap-3 w-full">
+                  <p className="text-[11px] text-neutral-500 font-semibold">
+                    💡 Astuce : En attendant la régénération, vous pouvez relever le{' '}
+                    <strong>Défi du Jour</strong> qui n'exige aucun cœur de campagne !
                   </p>
+                  <button
+                    onClick={() => {
+                      setGameMode('daily');
+                      playSfx(380, 'sine', 0.1);
+                    }}
+                    className="py-3 px-6 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-2xl text-xs sm:text-sm flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                  >
+                    <Calendar className="w-4 h-4" />
+                    Jouer au Défi du Jour
+                  </button>
+                </div>
+              </motion.div>
+            ) : gameMode === 'campaign' ? (
+              /* CAMPAIGN MODE SECTION */
+              <div className="w-full flex flex-col items-center">
+                {chapterFinishedSuccess !== null ? (
+                  /* CHAPTER VICTORY SCREEN WITH STARS AND UNLOCKED SKINS */
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.95 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    className="w-full bg-[#FAFDF5] border border-emerald-500 rounded-3xl p-8 shadow-md text-center flex flex-col items-center relative overflow-hidden"
+                  >
+                    <div className="absolute top-0 right-0 w-28 h-28 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />
+                    <div className="absolute bottom-0 left-0 w-28 h-28 bg-amber-500/10 rounded-full blur-2xl pointer-events-none" />
 
-                  <div className="mt-6 bg-rose-50 border border-rose-150 rounded-2xl p-5 w-full max-w-sm flex flex-col items-center gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-neutral-600 font-bold font-mono">Statut :</span>
-                      <span className="text-[10.5px] uppercase font-mono tracking-wider font-extrabold text-rose-600 animate-pulse">
-                        En recharge...
-                      </span>
+                    <div className="bg-emerald-100 text-emerald-600 p-4 rounded-full mb-4 animate-bounce">
+                      <Crown className="w-12 h-12 text-emerald-600" />
                     </div>
 
-                    <div className="flex gap-1.5">
-                      {[1, 2, 3].map((hIdx) => (
-                        <Heart key={hIdx} className="w-6 h-6 text-neutral-300 fill-neutral-200" />
-                      ))}
-                    </div>
+                    <span className="text-[10px] font-mono tracking-widest uppercase bg-emerald-600 text-white px-3 py-1 rounded-full font-black mb-3">
+                      🏆 Chapitre Complété !
+                    </span>
 
-                    <div className="text-sm font-mono mt-2 text-neutral-700 font-bold">
-                      Prochain cœur dans :{' '}
-                      <span className="text-rose-600 font-black animate-pulse text-lg">
-                        {getRegenCountdown()}
-                      </span>
-                    </div>
-                  </div>
+                    <h2 className="font-serif font-black text-3xl text-neutral-900 leading-tight font-serif">
+                      {CHAPTERS.find((c) => c.id === chapterFinishedSuccess)?.name?.split(
+                        ' : ',
+                      )[1] || `Chapitre ${chapterFinishedSuccess}`}
+                    </h2>
 
-                  <div className="mt-8 flex flex-col items-center gap-3 w-full">
-                    <p className="text-[11px] text-neutral-500 font-semibold">
-                      💡 Astuce : En attendant la régénération, vous pouvez relever le{' '}
-                      <strong>Défi du Jour</strong> qui n'exige aucun cœur de campagne !
+                    <p className="text-neutral-600 text-xs mt-3 italic max-w-md">
+                      "Une œuvre accomplie avec prestance et intelligence." Vos succès ont été
+                      validés définitivement.
                     </p>
+
+                    {/* Stars summary */}
+                    {(() => {
+                      const chapterPuzzles = PUZZLES.filter(
+                        (p) => p.chapterId === chapterFinishedSuccess,
+                      );
+                      const chapterStarsWon = chapterPuzzles.reduce(
+                        (acc, p) => acc + (profile.validatedStars[p.id] || 0),
+                        0,
+                      );
+
+                      return (
+                        <div className="mt-6 bg-white border border-neutral-300 rounded-2xl p-6 w-full max-w-md flex flex-col items-center shadow-xs">
+                          <span className="text-[10px] font-mono text-neutral-400 uppercase font-black tracking-widest">
+                            Étoiles Validées
+                          </span>
+                          <div className="flex items-center gap-1.5 mt-2">
+                            <span className="font-serif text-3xl font-black text-neutral-900">
+                              {chapterStarsWon}
+                            </span>
+                            <span className="text-amber-500 text-3xl">★</span>
+                            <span className="font-serif text-xl font-bold text-neutral-400">
+                              / 15
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-5 gap-2 w-full mt-4 border-t border-neutral-150 pt-4">
+                            {chapterPuzzles.map((p) => {
+                              const stars = profile.validatedStars[p.id] || 0;
+                              return (
+                                <div
+                                  key={p.id}
+                                  className="flex flex-col items-center bg-neutral-50 border border-neutral-200 rounded-lg p-1.5"
+                                >
+                                  <span className="text-[8px] font-mono text-neutral-500 font-bold">
+                                    Niv. {p.levelId}
+                                  </span>
+                                  <div className="flex gap-0.5 mt-1 animate-pulse">
+                                    {[1, 2, 3].map((sIdx) => (
+                                      <span key={sIdx} className="text-[10px] text-amber-500">
+                                        {sIdx <= stars ? '★' : '☆'}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Rewards unlocked list */}
+                    <div className="mt-6 w-full max-w-md bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 rounded-2xl p-5 text-left">
+                      <div className="flex items-center gap-1.5 mb-2.5">
+                        <Sparkles className="w-5 h-5 text-amber-600 animate-pulse" />
+                        <span className="text-xs font-mono font-black text-amber-950 uppercase tracking-widest">
+                          Skins de Grille :
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {[
+                          {
+                            stars: 5,
+                            name: 'Thème Encre de Minuit 🌌',
+                            state: currentTotalStars >= 5,
+                          },
+                          {
+                            stars: 15,
+                            name: 'Thème Café Littéraire ☕',
+                            state: currentTotalStars >= 15,
+                          },
+                          {
+                            stars: 30,
+                            name: 'Thème Jardin Émeraude 🌿',
+                            state: currentTotalStars >= 30,
+                          },
+                          {
+                            stars: 45,
+                            name: 'Thème Plume Impériale 🪶',
+                            state: currentTotalStars >= 45,
+                          },
+                        ].map((r, rIdx) => (
+                          <div
+                            key={rIdx}
+                            className="flex items-center justify-between text-xs font-semibold"
+                          >
+                            <span
+                              className={
+                                r.state
+                                  ? 'text-neutral-800 font-bold'
+                                  : 'text-neutral-400 line-through'
+                              }
+                            >
+                              {r.name}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase ${
+                                r.state
+                                  ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                  : 'bg-neutral-100 text-neutral-400'
+                              }`}
+                            >
+                              {r.state ? 'Débloqué' : `Requis : ${r.stars} ★`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Continue button */}
                     <button
                       onClick={() => {
-                        setGameMode('daily');
-                        playSfx(380, 'sine', 0.1);
+                        playSfx(420, 'sine', 0.1);
+                        setChapterFinishedSuccess(null);
+                        setSelectedCampaignChapterId(null);
+                        localStorage.removeItem('connexions_selected_chapter');
+                        setSelectedCampaignLevelId(null);
+                        localStorage.removeItem('connexions_selected_level');
                       }}
-                      className="py-3 px-6 bg-neutral-900 hover:bg-black text-amber-300 font-bold rounded-2xl text-xs sm:text-sm flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                      className="mt-8 py-3.5 px-8 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl text-sm flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
                     >
-                      <Calendar className="w-4 h-4" />
-                      Jouer au Défi du Jour
+                      <span>Continuer l'aventure</span>
+                      <ArrowRight className="w-4 h-4" />
                     </button>
-                  </div>
-                </motion.div>
-              ) : gameMode === 'campaign' ? (
-                /* CAMPAIGN MODE SECTION */
-                <div className="w-full flex flex-col items-center">
-                  {chapterFinishedSuccess !== null ? (
-                    /* CHAPTER VICTORY SCREEN WITH STARS AND UNLOCKED SKINS */
-                    <motion.div
-                      initial={{ opacity: 0, scale: 0.95 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      className="w-full bg-[#FAFDF5] border border-emerald-500 rounded-3xl p-8 shadow-md text-center flex flex-col items-center relative overflow-hidden"
-                    >
-                      <div className="absolute top-0 right-0 w-28 h-28 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none" />
-                      <div className="absolute bottom-0 left-0 w-28 h-28 bg-amber-500/10 rounded-full blur-2xl pointer-events-none" />
-
-                      <div className="bg-emerald-100 text-emerald-600 p-4 rounded-full mb-4 animate-bounce">
-                        <Crown className="w-12 h-12 text-emerald-600" />
+                  </motion.div>
+                ) : selectedCampaignChapterId === null ? (
+                  /* 1. CHAPTERS SELECTION DASHBOARD ("illustrated book" art direction) */
+                  <div className="w-full flex flex-col items-center animate-fadeIn font-sans bg-cream rounded-2xl p-4 sm:p-6">
+                    <div className="w-full flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-4">
+                      <div className="flex items-center gap-3">
+                        <Sparkles className="w-6 h-6 text-accent shrink-0" />
+                        <div>
+                          <h2 className="font-editorial font-bold text-2xl text-cream-text">
+                            Choisissez votre chapitre
+                          </h2>
+                          <p className="text-cream-muted text-sm mt-0.5 max-w-md">
+                            Parcourez les univers et relevez tous les défis.
+                          </p>
+                        </div>
                       </div>
 
-                      <span className="text-[10px] font-mono tracking-widest uppercase bg-emerald-600 text-white px-3 py-1 rounded-full font-black mb-3">
-                        🏆 Chapitre Complété !
+                      {/* Total Stars Counter */}
+                      <div className="flex items-center gap-2 bg-cream-card border border-cream-border px-4 py-2.5 rounded-xl shrink-0 select-none">
+                        <Star className="w-5 h-5 text-gold fill-gold" />
+                        <div className="text-left font-sans">
+                          <span className="text-lg font-bold text-cream-text">
+                            {currentTotalStars}
+                          </span>
+                          <span className="text-xs text-cream-muted"> / 75</span>
+                          <div className="text-[9px] uppercase tracking-widest text-cream-muted font-bold leading-none mt-0.5">
+                            Étoiles totales
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Filter bar (decorative for now) */}
+                    <div className="w-full flex items-center gap-3 mb-4">
+                      <span className="flex items-center gap-1.5 bg-cream-card border border-cream-border rounded-lg px-3 py-1.5 text-xs font-semibold text-cream-text">
+                        Tous les chapitres
+                        <ChevronDown className="w-3.5 h-3.5 text-cream-muted" />
                       </span>
+                      <span className="flex items-center gap-1.5 bg-cream-card border border-cream-border rounded-lg px-3 py-1.5 text-xs font-semibold text-cream-text">
+                        Ordre chronologique
+                        <ChevronDown className="w-3.5 h-3.5 text-cream-muted" />
+                      </span>
+                    </div>
 
-                      <h2 className="font-serif font-black text-3xl text-neutral-900 leading-tight font-serif">
-                        {CHAPTERS.find((c) => c.id === chapterFinishedSuccess)?.name?.split(
-                          ' : ',
-                        )[1] || `Chapitre ${chapterFinishedSuccess}`}
-                      </h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 w-full">
+                      {CHAPTERS.map((ch) => {
+                        // Chapter statistics
+                        const chPuzzles = PUZZLES.filter((p) => p.chapterId === ch.id);
+                        const solvedCount = chPuzzles.filter((p) =>
+                          completedLevels.includes(p.id),
+                        ).length;
 
-                      <p className="text-neutral-600 text-xs mt-3 italic max-w-md">
-                        "Une œuvre accomplie avec prestance et intelligence." Vos succès ont été
-                        validés définitivement.
-                      </p>
+                        // Illustration-stand-in gradients, one warm mood per chapter. Replace the
+                        // background-image below with a real photo (url(...)) once available.
+                        const chapterIllustrations = [
+                          'from-amber-700 via-amber-800 to-stone-900', // Les Fondations
+                          'from-rose-700 via-rose-800 to-stone-900', // Délices & Terroir
+                          'from-sky-500 via-sky-700 to-indigo-900', // Art, Jeux & Voyage
+                          'from-indigo-800 via-violet-900 to-slate-950', // Sciences & Cosmos
+                          'from-yellow-600 via-amber-700 to-stone-900', // L'Art des Mots
+                        ];
+                        const illustration =
+                          chapterIllustrations[(ch.id - 1) % chapterIllustrations.length];
 
-                      {/* Stars summary */}
-                      {(() => {
-                        const chapterPuzzles = PUZZLES.filter(
-                          (p) => p.chapterId === chapterFinishedSuccess,
-                        );
-                        const chapterStarsWon = chapterPuzzles.reduce(
-                          (acc, p) => acc + (profile.validatedStars[p.id] || 0),
-                          0,
-                        );
+                        // One distinct accent color per chapter (star, progress bar)
+                        const chapterCardAccents = [
+                          { text: 'text-accent', fill: 'fill-accent', bg: 'bg-accent' },
+                          { text: 'text-rose-400', fill: 'fill-rose-400', bg: 'bg-rose-400' },
+                          { text: 'text-sky-400', fill: 'fill-sky-400', bg: 'bg-sky-400' },
+                          { text: 'text-indigo', fill: 'fill-indigo', bg: 'bg-indigo' },
+                          {
+                            text: 'text-emerald-400',
+                            fill: 'fill-emerald-400',
+                            bg: 'bg-emerald-400',
+                          },
+                        ];
+                        const accent = chapterCardAccents[(ch.id - 1) % chapterCardAccents.length];
 
                         return (
-                          <div className="mt-6 bg-white border border-neutral-300 rounded-2xl p-6 w-full max-w-md flex flex-col items-center shadow-xs">
-                            <span className="text-[10px] font-mono text-neutral-400 uppercase font-black tracking-widest">
-                              Étoiles Validées
+                          <div
+                            key={ch.id}
+                            onClick={() => {
+                              playSfx(240 + ch.id * 30, 'sine', 0.1);
+                              setSelectedCampaignChapterId(ch.id);
+                              localStorage.setItem('connexions_selected_chapter', ch.id.toString());
+                              // Jump straight into the last unlocked level of this chapter,
+                              // instead of stopping at the level picker. Reset selection
+                              // immediately since activePuzzleIndex may not change value
+                              // (e.g. re-entering the same chapter), which would otherwise
+                              // leave the load effect from re-firing and clearing it.
+                              const targetLevel = getLastUnlockedLevelForChapter(ch.id);
+                              if (targetLevel) {
+                                setSelectedWords([]);
+                                setActivePuzzleIndex(
+                                  PUZZLES.findIndex((item) => item.id === targetLevel.id),
+                                );
+                                setSelectedCampaignLevelId(targetLevel.id);
+                                localStorage.setItem(
+                                  'connexions_selected_level',
+                                  targetLevel.id.toString(),
+                                );
+                              }
+                            }}
+                            className="relative aspect-[16/11] sm:aspect-[3/2] rounded-xl overflow-hidden text-left transition-all duration-200 cursor-pointer group hover:-translate-y-0.5 hover:shadow-xl"
+                          >
+                            {/* Full-bleed illustration: real photo where available, gradient placeholder otherwise */}
+                            {CHAPTER_PHOTOS[ch.id] ? (
+                              <div
+                                className="absolute inset-0 bg-cover bg-center transition-transform duration-300 group-hover:scale-105"
+                                style={{ backgroundImage: `url(${CHAPTER_PHOTOS[ch.id]})` }}
+                              />
+                            ) : (
+                              <div
+                                className={`absolute inset-0 bg-gradient-to-br ${illustration} transition-transform duration-300 group-hover:scale-105`}
+                              />
+                            )}
+                            {/* Readability scrim */}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/10" />
+
+                            {/* Chapter badge */}
+                            <span className="absolute top-2.5 left-2.5 text-[9px] uppercase tracking-widest font-bold text-white/90 bg-black/30 backdrop-blur-sm px-2 py-0.5 rounded-full">
+                              Chapitre {ch.id}
                             </span>
-                            <div className="flex items-center gap-1.5 mt-2">
-                              <span className="font-serif text-3xl font-black text-neutral-900">
-                                {chapterStarsWon}
+
+                            {/* Content overlay */}
+                            <div className="absolute inset-x-0 bottom-0 p-3 sm:p-3.5 flex flex-col">
+                              <h3 className="font-editorial font-bold text-base sm:text-lg text-white leading-tight line-clamp-1">
+                                {ch.name.split(' : ')[1]}
+                              </h3>
+                              <p className="text-white/75 text-[11px] mt-1 line-clamp-1 leading-relaxed">
+                                {ch.description}
+                              </p>
+
+                              <div className="flex items-center justify-between mt-2">
+                                <div className="flex items-center gap-1.5">
+                                  <Star className={`w-3.5 h-3.5 ${accent.text} ${accent.fill}`} />
+                                  <span className="text-[11px] font-bold text-white">
+                                    {solvedCount} / 5
+                                  </span>
+                                </div>
+                                <span className="text-[11px] font-bold text-gold flex items-center gap-1 group-hover:underline">
+                                  Ouvrir
+                                  <ArrowRight className="w-3 h-3" />
+                                </span>
+                              </div>
+                              <div className="w-full bg-white/20 h-1 rounded-full overflow-hidden mt-1.5">
+                                <div
+                                  className={`h-full rounded-full ${accent.bg} transition-all duration-500`}
+                                  style={{ width: `${(solvedCount / 5) * 100}%` }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  /* 2. SPECIFIC CHAPTER CHOSEN: DETAIL VIEWER WITH LEVELS SELECTOR */
+                  <div
+                    className={`zone-chapter-detail ${getChapterMoodClass(selectedCampaignChapterId)} w-full flex flex-col items-center font-ui`}
+                  >
+                    {(() => {
+                      const ch = CHAPTERS.find((idx) => idx.id === selectedCampaignChapterId)!;
+                      const chPuzzles = PUZZLES.filter(
+                        (p) => p.chapterId === selectedCampaignChapterId,
+                      );
+                      const solvedCount = chPuzzles.filter((p) =>
+                        completedLevels.includes(p.id),
+                      ).length;
+                      const ChapterIcon = CHAPTER_ICONS[(ch.id - 1) % CHAPTER_ICONS.length];
+                      // Reuse the same per-chapter accent config as the word-grid's glass cards
+                      // (CHAPTER_CELL_ACCENTS) instead of a separate color definition here.
+                      const accent = CHAPTER_CELL_ACCENTS[ch.id] || CHAPTER_CELL_ACCENTS[1];
+
+                      return (
+                        <div className="bg-noir-surface border border-noir-border rounded-lg p-5 w-full shadow-sm text-center">
+                          <div className="flex justify-between items-center mb-4">
+                            <button
+                              onClick={() => {
+                                playSfx(180, 'sine', 0.1);
+                                setSelectedCampaignChapterId(null);
+                                localStorage.removeItem('connexions_selected_chapter');
+                                setSelectedCampaignLevelId(null);
+                                localStorage.removeItem('connexions_selected_level');
+                              }}
+                              className="py-1.5 px-3.5 bg-noir-bg hover:bg-noir-border border border-noir-border text-noir-text font-bold text-[11px] rounded-md transition-all cursor-pointer flex items-center gap-1"
+                            >
+                              ← Retour aux chapitres
+                            </button>
+                            <span className="text-[10px] font-ui text-noir-muted font-bold uppercase tracking-wider">
+                              Chapitre {ch.id} / 5
+                            </span>
+                          </div>
+
+                          <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4 mt-2 border-b border-noir-border pb-5 mb-5">
+                            <span
+                              className="flex items-center justify-center p-3 rounded-lg shrink-0 select-none border backdrop-blur-sm"
+                              style={{
+                                backgroundColor: accent.glow,
+                                borderColor: `${accent.border}40`,
+                              }}
+                            >
+                              <ChapterIcon
+                                className="w-9 h-9"
+                                style={{ color: accent.border }}
+                                strokeWidth={1.5}
+                              />
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <span className="text-[9px] font-ui uppercase text-noir-muted font-bold tracking-widest block">
+                                Aventure Littéraire
                               </span>
-                              <span className="text-amber-500 text-3xl">★</span>
-                              <span className="font-serif text-xl font-bold text-neutral-400">
-                                / 15
-                              </span>
+                              <h2 className="font-display font-bold text-2xl text-noir-text leading-tight mt-0.5">
+                                {ch.name.split(' : ')[1]}
+                              </h2>
+                              <p className="text-noir-muted text-xs mt-1.5 max-w-xl">
+                                {ch.description}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Chapter level grid selection */}
+                          <div className="bg-noir-bg border border-noir-border rounded-lg p-4">
+                            <div className="flex justify-between items-center mb-3">
+                              <h3 className="text-[10px] font-ui tracking-wider text-noir-muted uppercase font-bold">
+                                Sélectionnez une Grille :
+                              </h3>
+                              {solvedCount < 5 && (
+                                <span
+                                  className="text-[9.5px] font-ui px-2.5 py-0.5 border rounded-md font-bold"
+                                  style={{
+                                    color: accent.border,
+                                    backgroundColor: accent.glow,
+                                    borderColor: `${accent.border}40`,
+                                  }}
+                                >
+                                  🔒 Résolvez chaque niveau pour débloquer le suivant
+                                </span>
+                              )}
                             </div>
 
-                            <div className="grid grid-cols-5 gap-2 w-full mt-4 border-t border-neutral-150 pt-4">
-                              {chapterPuzzles.map((p) => {
-                                const stars = profile.validatedStars[p.id] || 0;
+                            {/* Level cards grid: same glassmorphism + glow language as the word
+                                grid's own cards. No mini-grid icon - just label, title, status. */}
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                              {chPuzzles.map((p) => {
+                                const isCompleted = isLevelCompleted(p.id);
+                                const isBoss = p.levelId === 5;
+                                const prevP = chPuzzles.find(
+                                  (item) => item.levelId === p.levelId - 1,
+                                );
+                                const isLocked =
+                                  p.levelId > 1 && (!prevP || !isLevelCompleted(prevP.id));
+                                const isAvailable = !isLocked && !isCompleted;
+                                const levelStars =
+                                  (profile.validatedStars || {})[p.id] ||
+                                  (profile.currentChapterStars || {})[p.id] ||
+                                  0;
+
                                 return (
-                                  <div
+                                  <button
                                     key={p.id}
-                                    className="flex flex-col items-center bg-neutral-50 border border-neutral-200 rounded-lg p-1.5"
+                                    onClick={() => {
+                                      if (isLocked) {
+                                        playSfx(140, 'sawtooth', 0.12);
+                                        setStatusMessage({
+                                          text: "🔒 Terminez d'abord le niveau précédent de ce chapitre pour débloquer cette grille !",
+                                          type: 'warning',
+                                        });
+                                        return;
+                                      }
+                                      goToLevel(p);
+                                    }}
+                                    style={
+                                      isCompleted
+                                        ? {
+                                            backgroundColor: accent.bg,
+                                            borderWidth: '2px',
+                                            borderColor: accent.border,
+                                            boxShadow: `0 0 20px ${accent.glow}`,
+                                          }
+                                        : undefined
+                                    }
+                                    className={`relative flex flex-col justify-between gap-2 min-h-[112px] rounded-[14px] p-3 text-left border backdrop-blur-sm transition-all duration-200 ease-out ${
+                                      isLocked
+                                        ? 'bg-white/[0.02] border-white/[0.06] text-noir-muted cursor-not-allowed opacity-60'
+                                        : isCompleted
+                                          ? 'text-white'
+                                          : `bg-white/[0.06] border-white/15 text-navy-text hover:border-white/25 hover:brightness-110 hover:-translate-y-0.5 cursor-pointer${isAvailable ? ' level-pulse-border' : ''}`
+                                    }`}
                                   >
-                                    <span className="text-[8px] font-mono text-neutral-500 font-bold">
-                                      Niv. {p.levelId}
-                                    </span>
-                                    <div className="flex gap-0.5 mt-1 animate-pulse">
-                                      {[1, 2, 3].map((sIdx) => (
-                                        <span key={sIdx} className="text-[10px] text-amber-500">
-                                          {sIdx <= stars ? '★' : '☆'}
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[9px] uppercase tracking-widest font-bold opacity-75">
+                                        Niveau {p.levelId}
+                                        {isBoss ? ' · Boss' : ''}
+                                      </span>
+                                      {isLocked ? (
+                                        <Lock
+                                          className="w-3.5 h-3.5"
+                                          style={{ color: `${accent.border}66` }}
+                                        />
+                                      ) : isCompleted ? (
+                                        <Check className="w-4 h-4" />
+                                      ) : isBoss ? (
+                                        <span className="text-xs" title="Boss du Chapitre !">
+                                          💀
                                         </span>
-                                      ))}
+                                      ) : null}
                                     </div>
-                                  </div>
+
+                                    <div>
+                                      <span className="font-sans font-bold text-xs line-clamp-2">
+                                        {p.title}
+                                      </span>
+                                      {!isLocked && levelStars > 0 && (
+                                        <div className="flex gap-0.5 mt-1">
+                                          {[1, 2, 3].map((sIdx) => (
+                                            <span
+                                              key={sIdx}
+                                              className={
+                                                sIdx <= levelStars ? 'text-gold text-xs' : 'text-xs'
+                                              }
+                                              style={
+                                                sIdx <= levelStars
+                                                  ? { textShadow: '0 0 4px rgba(201,154,60,0.7)' }
+                                                  : undefined
+                                              }
+                                            >
+                                              {sIdx <= levelStars ? '★' : '☆'}
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </button>
                                 );
                               })}
                             </div>
                           </div>
-                        );
-                      })()}
 
-                      {/* Rewards unlocked list */}
-                      <div className="mt-6 w-full max-w-md bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200 rounded-2xl p-5 text-left">
-                        <div className="flex items-center gap-1.5 mb-2.5">
-                          <Sparkles className="w-5 h-5 text-amber-600 animate-pulse" />
-                          <span className="text-xs font-mono font-black text-amber-950 uppercase tracking-widest">
-                            Skins de Grille :
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {[
-                            {
-                              stars: 5,
-                              name: 'Thème Encre de Minuit 🌌',
-                              state: currentTotalStars >= 5,
-                            },
-                            {
-                              stars: 15,
-                              name: 'Thème Café Littéraire ☕',
-                              state: currentTotalStars >= 15,
-                            },
-                            {
-                              stars: 30,
-                              name: 'Thème Jardin Émeraude 🌿',
-                              state: currentTotalStars >= 30,
-                            },
-                            {
-                              stars: 45,
-                              name: 'Thème Plume Impériale 🪶',
-                              state: currentTotalStars >= 45,
-                            },
-                          ].map((r, rIdx) => (
-                            <div
-                              key={rIdx}
-                              className="flex items-center justify-between text-xs font-semibold"
-                            >
-                              <span
-                                className={
-                                  r.state
-                                    ? 'text-neutral-800 font-bold'
-                                    : 'text-neutral-400 line-through'
-                                }
-                              >
-                                {r.name}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[9px] font-mono font-bold uppercase ${
-                                  r.state
-                                    ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                                    : 'bg-neutral-100 text-neutral-400'
-                                }`}
-                              >
-                                {r.state ? 'Débloqué' : `Requis : ${r.stars} ★`}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Continue button */}
-                      <button
-                        onClick={() => {
-                          playSfx(420, 'sine', 0.1);
-                          setChapterFinishedSuccess(null);
-                          setSelectedCampaignChapterId(null);
-                          localStorage.removeItem('connexions_selected_chapter');
-                          setSelectedCampaignLevelId(null);
-                          localStorage.removeItem('connexions_selected_level');
-                        }}
-                        className="mt-8 py-3.5 px-8 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-2xl text-sm flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
-                      >
-                        <span>Continuer l'aventure</span>
-                        <ArrowRight className="w-4 h-4" />
-                      </button>
-                    </motion.div>
-                  ) : selectedCampaignChapterId === null ? (
-                    /* 1. CHAPTERS SELECTION DASHBOARD ("illustrated book" art direction) */
-                    <div className="w-full flex flex-col items-center animate-fadeIn font-sans bg-cream rounded-2xl p-4 sm:p-6">
-                      <div className="w-full flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-4">
-                        <div className="flex items-center gap-3">
-                          <Sparkles className="w-6 h-6 text-accent shrink-0" />
-                          <div>
-                            <h2 className="font-editorial font-bold text-2xl text-cream-text">
-                              Choisissez votre chapitre
-                            </h2>
-                            <p className="text-cream-muted text-sm mt-0.5 max-w-md">
-                              Parcourez les univers et relevez tous les défis.
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Total Stars Counter */}
-                        <div className="flex items-center gap-2 bg-cream-card border border-cream-border px-4 py-2.5 rounded-xl shrink-0 select-none">
-                          <Star className="w-5 h-5 text-gold fill-gold" />
-                          <div className="text-left font-sans">
-                            <span className="text-lg font-bold text-cream-text">
-                              {currentTotalStars}
-                            </span>
-                            <span className="text-xs text-cream-muted"> / 75</span>
-                            <div className="text-[9px] uppercase tracking-widest text-cream-muted font-bold leading-none mt-0.5">
-                              Étoiles totales
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Filter bar (decorative for now) */}
-                      <div className="w-full flex items-center gap-3 mb-4">
-                        <span className="flex items-center gap-1.5 bg-cream-card border border-cream-border rounded-lg px-3 py-1.5 text-xs font-semibold text-cream-text">
-                          Tous les chapitres
-                          <ChevronDown className="w-3.5 h-3.5 text-cream-muted" />
-                        </span>
-                        <span className="flex items-center gap-1.5 bg-cream-card border border-cream-border rounded-lg px-3 py-1.5 text-xs font-semibold text-cream-text">
-                          Ordre chronologique
-                          <ChevronDown className="w-3.5 h-3.5 text-cream-muted" />
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4 w-full">
-                        {CHAPTERS.map((ch) => {
-                          // Chapter statistics
-                          const chPuzzles = PUZZLES.filter((p) => p.chapterId === ch.id);
-                          const solvedCount = chPuzzles.filter((p) =>
-                            completedLevels.includes(p.id),
-                          ).length;
-
-                          // Illustration-stand-in gradients, one warm mood per chapter. Replace the
-                          // background-image below with a real photo (url(...)) once available.
-                          const chapterIllustrations = [
-                            'from-amber-700 via-amber-800 to-stone-900', // Les Fondations
-                            'from-rose-700 via-rose-800 to-stone-900', // Délices & Terroir
-                            'from-sky-500 via-sky-700 to-indigo-900', // Art, Jeux & Voyage
-                            'from-indigo-800 via-violet-900 to-slate-950', // Sciences & Cosmos
-                            'from-yellow-600 via-amber-700 to-stone-900', // L'Art des Mots
-                          ];
-                          const illustration =
-                            chapterIllustrations[(ch.id - 1) % chapterIllustrations.length];
-
-                          // One distinct accent color per chapter (star, progress bar)
-                          const chapterCardAccents = [
-                            { text: 'text-accent', fill: 'fill-accent', bg: 'bg-accent' },
-                            { text: 'text-rose-400', fill: 'fill-rose-400', bg: 'bg-rose-400' },
-                            { text: 'text-sky-400', fill: 'fill-sky-400', bg: 'bg-sky-400' },
-                            { text: 'text-indigo', fill: 'fill-indigo', bg: 'bg-indigo' },
-                            {
-                              text: 'text-emerald-400',
-                              fill: 'fill-emerald-400',
-                              bg: 'bg-emerald-400',
-                            },
-                          ];
-                          const accent =
-                            chapterCardAccents[(ch.id - 1) % chapterCardAccents.length];
-
-                          return (
-                            <div
-                              key={ch.id}
+                          {/* Fast chapter swap navigation row */}
+                          <div className="flex items-center justify-between mt-5 border-t border-noir-border pt-4 text-xs font-semibold text-noir-muted w-full mb-1">
+                            <button
+                              disabled={ch.id === 1}
                               onClick={() => {
-                                playSfx(240 + ch.id * 30, 'sine', 0.1);
-                                setSelectedCampaignChapterId(ch.id);
+                                playSfx(200, 'sine', 0.1);
+                                setSelectedCampaignChapterId(ch.id - 1);
                                 localStorage.setItem(
                                   'connexions_selected_chapter',
-                                  ch.id.toString(),
+                                  (ch.id - 1).toString(),
                                 );
-                                // Jump straight into the last unlocked level of this chapter,
-                                // instead of stopping at the level picker. Reset selection
-                                // immediately since activePuzzleIndex may not change value
-                                // (e.g. re-entering the same chapter), which would otherwise
-                                // leave the load effect from re-firing and clearing it.
-                                const targetLevel = getLastUnlockedLevelForChapter(ch.id);
+                                const targetLevel = getLastUnlockedLevelForChapter(ch.id - 1);
+                                setSelectedWords([]);
                                 if (targetLevel) {
-                                  setSelectedWords([]);
                                   setActivePuzzleIndex(
                                     PUZZLES.findIndex((item) => item.id === targetLevel.id),
                                   );
@@ -3183,1344 +3916,1147 @@ export default function App() {
                                     'connexions_selected_level',
                                     targetLevel.id.toString(),
                                   );
-                                }
-                              }}
-                              className="relative aspect-[16/11] sm:aspect-[3/2] rounded-xl overflow-hidden text-left transition-all duration-200 cursor-pointer group hover:-translate-y-0.5 hover:shadow-xl"
-                            >
-                              {/* Full-bleed illustration: real photo where available, gradient placeholder otherwise */}
-                              {CHAPTER_PHOTOS[ch.id] ? (
-                                <div
-                                  className="absolute inset-0 bg-cover bg-center transition-transform duration-300 group-hover:scale-105"
-                                  style={{ backgroundImage: `url(${CHAPTER_PHOTOS[ch.id]})` }}
-                                />
-                              ) : (
-                                <div
-                                  className={`absolute inset-0 bg-gradient-to-br ${illustration} transition-transform duration-300 group-hover:scale-105`}
-                                />
-                              )}
-                              {/* Readability scrim */}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-black/10" />
-
-                              {/* Chapter badge */}
-                              <span className="absolute top-2.5 left-2.5 text-[9px] uppercase tracking-widest font-bold text-white/90 bg-black/30 backdrop-blur-sm px-2 py-0.5 rounded-full">
-                                Chapitre {ch.id}
-                              </span>
-
-                              {/* Content overlay */}
-                              <div className="absolute inset-x-0 bottom-0 p-3 sm:p-3.5 flex flex-col">
-                                <h3 className="font-editorial font-bold text-base sm:text-lg text-white leading-tight line-clamp-1">
-                                  {ch.name.split(' : ')[1]}
-                                </h3>
-                                <p className="text-white/75 text-[11px] mt-1 line-clamp-1 leading-relaxed">
-                                  {ch.description}
-                                </p>
-
-                                <div className="flex items-center justify-between mt-2">
-                                  <div className="flex items-center gap-1.5">
-                                    <Star className={`w-3.5 h-3.5 ${accent.text} ${accent.fill}`} />
-                                    <span className="text-[11px] font-bold text-white">
-                                      {solvedCount} / 5
-                                    </span>
-                                  </div>
-                                  <span className="text-[11px] font-bold text-gold flex items-center gap-1 group-hover:underline">
-                                    Ouvrir
-                                    <ArrowRight className="w-3 h-3" />
-                                  </span>
-                                </div>
-                                <div className="w-full bg-white/20 h-1 rounded-full overflow-hidden mt-1.5">
-                                  <div
-                                    className={`h-full rounded-full ${accent.bg} transition-all duration-500`}
-                                    style={{ width: `${(solvedCount / 5) * 100}%` }}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : (
-                    /* 2. SPECIFIC CHAPTER CHOSEN: DETAIL VIEWER WITH LEVELS SELECTOR */
-                    <div
-                      className={`zone-chapter-detail ${getChapterMoodClass(selectedCampaignChapterId)} w-full flex flex-col items-center font-ui`}
-                    >
-                      {(() => {
-                        const ch = CHAPTERS.find((idx) => idx.id === selectedCampaignChapterId)!;
-                        const chPuzzles = PUZZLES.filter(
-                          (p) => p.chapterId === selectedCampaignChapterId,
-                        );
-                        const solvedCount = chPuzzles.filter((p) =>
-                          completedLevels.includes(p.id),
-                        ).length;
-                        const chIcons = ['📚', '🍇', '🎨', '🌌', '👑'];
-                        const currentEmoji = chIcons[ch.id - 1] || '📖';
-                        // Reuse the same per-chapter accent config as the word-grid's glass cards
-                        // (CHAPTER_CELL_ACCENTS) instead of a separate color definition here.
-                        const accent = CHAPTER_CELL_ACCENTS[ch.id] || CHAPTER_CELL_ACCENTS[1];
-
-                        return (
-                          <div className="bg-noir-surface border border-noir-border rounded-lg p-5 w-full shadow-sm text-center">
-                            <div className="flex justify-between items-center mb-4">
-                              <button
-                                onClick={() => {
-                                  playSfx(180, 'sine', 0.1);
-                                  setSelectedCampaignChapterId(null);
-                                  localStorage.removeItem('connexions_selected_chapter');
+                                } else {
                                   setSelectedCampaignLevelId(null);
                                   localStorage.removeItem('connexions_selected_level');
-                                }}
-                                className="py-1.5 px-3.5 bg-noir-bg hover:bg-noir-border border border-noir-border text-noir-text font-bold text-[11px] rounded-md transition-all cursor-pointer flex items-center gap-1"
-                              >
-                                ← Retour aux chapitres
-                              </button>
-                              <span className="text-[10px] font-ui text-noir-muted font-bold uppercase tracking-wider">
-                                Chapitre {ch.id} / 5
+                                }
+                              }}
+                              className="hover:text-noir-text cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-noir-muted flex items-center gap-1.5"
+                            >
+                              ← Ch. Préced.
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-ui text-noir-muted">
+                                Progression :{' '}
+                                <strong className="text-noir-text">{solvedCount} / 5</strong>
                               </span>
-                            </div>
-
-                            <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-4 mt-2 border-b border-noir-border pb-5 mb-5">
-                              <span
-                                className="text-4xl p-3 rounded-lg shrink-0 select-none border"
-                                style={{
-                                  backgroundColor: accent.glow,
-                                  borderColor: `${accent.border}40`,
-                                }}
-                              >
-                                {currentEmoji}
-                              </span>
-                              <div className="flex-1 min-w-0">
-                                <span className="text-[9px] font-ui uppercase text-noir-muted font-bold tracking-widest block">
-                                  Aventure Littéraire
-                                </span>
-                                <h2 className="font-display font-bold text-2xl text-noir-text leading-tight mt-0.5">
-                                  {ch.name.split(' : ')[1]}
-                                </h2>
-                                <p className="text-noir-muted text-xs mt-1.5 max-w-xl">
-                                  {ch.description}
-                                </p>
+                              <div className="w-20 bg-noir-bg h-2 rounded-full overflow-hidden inline-block border border-noir-border">
+                                <div
+                                  className="h-full transition-all duration-300"
+                                  style={{
+                                    width: `${(solvedCount / 5) * 100}%`,
+                                    backgroundColor: accent.border,
+                                  }}
+                                />
                               </div>
                             </div>
 
-                            {/* Chapter level grid selection */}
-                            <div className="bg-noir-bg border border-noir-border rounded-lg p-4">
-                              <div className="flex justify-between items-center mb-3">
-                                <h3 className="text-[10px] font-ui tracking-wider text-noir-muted uppercase font-bold">
-                                  Sélectionnez une Grille :
-                                </h3>
-                                {solvedCount < 5 && (
-                                  <span
-                                    className="text-[9.5px] font-ui px-2.5 py-0.5 border rounded-md font-bold"
-                                    style={{
-                                      color: accent.border,
-                                      backgroundColor: accent.glow,
-                                      borderColor: `${accent.border}40`,
-                                    }}
-                                  >
-                                    🔒 Résolvez chaque niveau pour débloquer le suivant
-                                  </span>
-                                )}
-                              </div>
-
-                              {/* Compact progression stepper: badges connected by a path line,
-                                  scrollable horizontally so it scales to any level count. */}
-                              <div className="w-full overflow-x-auto">
-                                <div className="flex items-center min-w-max px-2 pt-4 pb-1">
-                                  {chPuzzles.map((p, idx) => {
-                                    const isCompleted = isLevelCompleted(p.id);
-                                    const isActive = selectedCampaignLevelId === p.id;
-                                    const isBoss = p.levelId === 5;
-                                    const prevP = chPuzzles.find(
-                                      (item) => item.levelId === p.levelId - 1,
-                                    );
-                                    const isLocked =
-                                      p.levelId > 1 && (!prevP || !isLevelCompleted(prevP.id));
-
-                                    return (
-                                      <React.Fragment key={p.id}>
-                                        {idx > 0 && (
-                                          <div className="w-8 sm:w-12 h-[2px] shrink-0 rounded-full bg-noir-border relative overflow-hidden">
-                                            {!isLocked && (
-                                              <div
-                                                className="absolute inset-0 rounded-full"
-                                                style={{ backgroundColor: accent.border }}
-                                              />
-                                            )}
-                                          </div>
-                                        )}
-
-                                        <div
-                                          className="shrink-0 flex flex-col items-center"
-                                          onMouseEnter={() => setHoveredStepLevelId(p.id)}
-                                          onMouseLeave={() =>
-                                            setHoveredStepLevelId((cur) =>
-                                              cur === p.id ? null : cur,
-                                            )
-                                          }
-                                        >
-                                          <button
-                                            onClick={() => {
-                                              if (isLocked) {
-                                                playSfx(140, 'sawtooth', 0.12);
-                                                setStatusMessage({
-                                                  text: "🔒 Terminez d'abord le niveau précédent de ce chapitre pour débloquer cette grille !",
-                                                  type: 'warning',
-                                                });
-                                                return;
-                                              }
-                                              goToLevel(p);
-                                            }}
-                                            style={
-                                              isActive && !isLocked
-                                                ? {
-                                                    backgroundColor: accent.bg,
-                                                    borderWidth: '2px',
-                                                    borderColor: accent.border,
-                                                    boxShadow: `0 0 20px ${accent.glow}`,
-                                                  }
-                                                : !isLocked && isCompleted
-                                                  ? {
-                                                      backgroundColor: accent.glow,
-                                                      borderColor: `${accent.border}70`,
-                                                    }
-                                                  : undefined
-                                            }
-                                            className={`relative rounded-full border flex items-center justify-center font-bold transition-all duration-150 ease-out ${
-                                              isActive ? 'w-14 h-14' : 'w-12 h-12 hover:scale-110'
-                                            } ${
-                                              isLocked
-                                                ? 'bg-noir-surface text-noir-muted border-noir-border cursor-not-allowed opacity-50'
-                                                : isActive
-                                                  ? 'text-white cursor-pointer'
-                                                  : isCompleted
-                                                    ? 'text-noir-text cursor-pointer'
-                                                    : 'bg-noir-surface text-noir-text border-noir-border hover:border-noir-muted cursor-pointer'
-                                            }`}
-                                          >
-                                            {isLocked ? (
-                                              <Lock
-                                                className="w-4 h-4"
-                                                style={{ color: `${accent.border}66` }}
-                                              />
-                                            ) : isCompleted ? (
-                                              <Check className="w-5 h-5" />
-                                            ) : (
-                                              <span className="text-sm">{p.levelId}</span>
-                                            )}
-
-                                            {isBoss && !isLocked && (
-                                              <span
-                                                className="absolute -top-1 -right-1 text-[11px] leading-none"
-                                                title="Boss du Chapitre !"
-                                              >
-                                                💀
-                                              </span>
-                                            )}
-                                          </button>
-
-                                          {/* Mobile fallback: permanent small caption instead of hover */}
-                                          <span className="sm:hidden mt-1.5 text-[8px] font-bold text-noir-muted text-center max-w-[52px] line-clamp-1">
-                                            {p.title}
-                                          </span>
-                                        </div>
-                                      </React.Fragment>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-
-                              {/* Detail card: shows the hovered step (desktop) or falls back to
-                                  the currently selected level, which always stays visible. */}
-                              {(() => {
-                                const hoveredPuzzle = chPuzzles.find(
-                                  (p) => p.id === hoveredStepLevelId,
+                            <button
+                              disabled={ch.id === 5}
+                              onClick={() => {
+                                playSfx(280, 'sine', 0.1);
+                                setSelectedCampaignChapterId(ch.id + 1);
+                                localStorage.setItem(
+                                  'connexions_selected_chapter',
+                                  (ch.id + 1).toString(),
                                 );
-                                const displayedPuzzle =
-                                  hoveredPuzzle ||
-                                  chPuzzles.find((p) => p.id === selectedCampaignLevelId);
-                                if (!displayedPuzzle) return null;
-                                const isPreview = !!hoveredPuzzle && !!selectedCampaignLevelId;
-                                const dStars =
-                                  (profile.validatedStars || {})[displayedPuzzle.id] ||
-                                  (profile.currentChapterStars || {})[displayedPuzzle.id] ||
-                                  0;
-                                const dCompleted = isLevelCompleted(displayedPuzzle.id);
-                                return (
-                                  <div
-                                    className="mt-3 rounded-lg border p-3 flex items-center justify-between gap-3 backdrop-blur-sm transition-colors duration-150"
-                                    style={{
-                                      backgroundColor: accent.glow,
-                                      borderColor: `${accent.border}40`,
-                                    }}
-                                  >
-                                    <div className="min-w-0">
-                                      <span className="text-[9px] uppercase tracking-widest font-bold text-noir-muted block">
-                                        {isPreview ? 'Aperçu' : 'Niveau sélectionné'} · Niveau{' '}
-                                        {displayedPuzzle.levelId}
-                                        {displayedPuzzle.levelId === 5 ? ' · Boss' : ''}
-                                      </span>
-                                      <h4 className="font-display font-bold text-sm text-noir-text truncate">
-                                        {displayedPuzzle.title}
-                                      </h4>
-                                    </div>
-                                    {dCompleted && (
-                                      <div className="flex items-center gap-0.5 shrink-0">
-                                        {[1, 2, 3].map((sIdx) => (
-                                          <span
-                                            key={sIdx}
-                                            className={`text-sm ${sIdx <= dStars ? 'text-noir-orange' : 'text-noir-border'}`}
-                                          >
-                                            {sIdx <= dStars ? '★' : '☆'}
-                                          </span>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-                            </div>
-
-                            {/* Level prev/next text-link fallback: same in-chapter navigation as the
-                              side preview cards, shown once those are hidden on narrower screens. */}
-                            {selectedCampaignLevelId !== null && (
-                              <div className="min-[1300px]:hidden flex items-center justify-between mt-4 text-xs font-semibold text-noir-muted w-full">
-                                <button
-                                  onClick={() => prevLevelPuzzle && goToLevel(prevLevelPuzzle)}
-                                  disabled={!prevLevelPuzzle}
-                                  className="hover:text-noir-text disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
-                                >
-                                  ← Niveau précédent
-                                </button>
-                                <button
-                                  onClick={() =>
-                                    nextLevelPuzzle &&
-                                    !nextLevelLocked &&
-                                    goToLevel(nextLevelPuzzle)
-                                  }
-                                  disabled={!nextLevelPuzzle || nextLevelLocked}
-                                  className="hover:text-noir-text disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
-                                >
-                                  {nextLevelPuzzle && nextLevelLocked ? '🔒 ' : ''}Niveau suivant →
-                                </button>
-                              </div>
-                            )}
-
-                            {/* Fast chapter swap navigation row */}
-                            <div className="flex items-center justify-between mt-5 border-t border-noir-border pt-4 text-xs font-semibold text-noir-muted w-full mb-1">
-                              <button
-                                disabled={ch.id === 1}
-                                onClick={() => {
-                                  playSfx(200, 'sine', 0.1);
-                                  setSelectedCampaignChapterId(ch.id - 1);
-                                  localStorage.setItem(
-                                    'connexions_selected_chapter',
-                                    (ch.id - 1).toString(),
+                                const targetLevel = getLastUnlockedLevelForChapter(ch.id + 1);
+                                setSelectedWords([]);
+                                if (targetLevel) {
+                                  setActivePuzzleIndex(
+                                    PUZZLES.findIndex((item) => item.id === targetLevel.id),
                                   );
-                                  const targetLevel = getLastUnlockedLevelForChapter(ch.id - 1);
-                                  setSelectedWords([]);
-                                  if (targetLevel) {
-                                    setActivePuzzleIndex(
-                                      PUZZLES.findIndex((item) => item.id === targetLevel.id),
-                                    );
-                                    setSelectedCampaignLevelId(targetLevel.id);
-                                    localStorage.setItem(
-                                      'connexions_selected_level',
-                                      targetLevel.id.toString(),
-                                    );
-                                  } else {
-                                    setSelectedCampaignLevelId(null);
-                                    localStorage.removeItem('connexions_selected_level');
-                                  }
-                                }}
-                                className="hover:text-noir-text cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-noir-muted flex items-center gap-1.5"
-                              >
-                                ← Ch. Préced.
-                              </button>
-
-                              <div className="flex items-center gap-2">
-                                <span className="text-[10px] font-ui text-noir-muted">
-                                  Progression :{' '}
-                                  <strong className="text-noir-text">{solvedCount} / 5</strong>
-                                </span>
-                                <div className="w-20 bg-noir-bg h-2 rounded-full overflow-hidden inline-block border border-noir-border">
-                                  <div
-                                    className="h-full transition-all duration-300"
-                                    style={{
-                                      width: `${(solvedCount / 5) * 100}%`,
-                                      backgroundColor: accent.border,
-                                    }}
-                                  />
-                                </div>
-                              </div>
-
-                              <button
-                                disabled={ch.id === 5}
-                                onClick={() => {
-                                  playSfx(280, 'sine', 0.1);
-                                  setSelectedCampaignChapterId(ch.id + 1);
+                                  setSelectedCampaignLevelId(targetLevel.id);
                                   localStorage.setItem(
-                                    'connexions_selected_chapter',
-                                    (ch.id + 1).toString(),
+                                    'connexions_selected_level',
+                                    targetLevel.id.toString(),
                                   );
-                                  const targetLevel = getLastUnlockedLevelForChapter(ch.id + 1);
-                                  setSelectedWords([]);
-                                  if (targetLevel) {
-                                    setActivePuzzleIndex(
-                                      PUZZLES.findIndex((item) => item.id === targetLevel.id),
-                                    );
-                                    setSelectedCampaignLevelId(targetLevel.id);
-                                    localStorage.setItem(
-                                      'connexions_selected_level',
-                                      targetLevel.id.toString(),
-                                    );
-                                  } else {
-                                    setSelectedCampaignLevelId(null);
-                                    localStorage.removeItem('connexions_selected_level');
-                                  }
-                                }}
-                                className="hover:text-noir-text cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-noir-muted flex items-center gap-1.5"
-                              >
-                                Ch. Suiv. →
-                              </button>
-                            </div>
+                                } else {
+                                  setSelectedCampaignLevelId(null);
+                                  localStorage.removeItem('connexions_selected_level');
+                                }
+                              }}
+                              className="hover:text-noir-text cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed text-noir-muted flex items-center gap-1.5"
+                            >
+                              Ch. Suiv. →
+                            </button>
                           </div>
-                        );
-                      })()}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                /* DAILY CHALLENGE MODE SECTION */
-                <div className="w-full flex flex-col items-center text-center">
-                  <div className="bg-[#FFFDF4] border-2 border-amber-400 rounded-3xl p-5 w-full shadow-md relative overflow-hidden">
-                    {/* Floating shine decoration */}
-                    <span className="absolute top-0 right-0 w-24 h-24 bg-amber-400/10 rounded-full blur-xl pointer-events-none" />
-
-                    <span className="text-[10px] font-mono font-black uppercase bg-amber-400 text-amber-950 px-3 py-1 rounded-full mb-1.5 inline-block tracking-wider shadow-xs">
-                      ⚡ Mode Défi Chronométré ⚡
-                    </span>
-
-                    <h2 className="font-serif font-black text-2xl text-neutral-900 mt-2 flex items-center justify-center gap-1.5">
-                      La Grille du Jour
-                    </h2>
-
-                    <p className="text-neutral-500 text-xs mt-1">
-                      Une grille unique, un score à inscrire au Panthéon. Changement quotidien
-                      automatique.
-                    </p>
-
-                    {/* Ticking Stop Watch */}
-                    <div className="flex items-center justify-center gap-2 mt-4 bg-neutral-900 text-neutral-50 py-2.5 px-5 rounded-2xl max-w-xs mx-auto shadow-md">
-                      <Clock
-                        className={`w-5 h-5 text-amber-400 ${timerRunning ? 'animate-pulse' : ''}`}
-                      />
-                      <span className="font-mono text-xl font-bold tracking-widest text-[#EAEA10]">
-                        {formatTime(timerSeconds)}
-                      </span>
-                      <span className="text-neutral-400 text-[10px] border-l border-neutral-700 pl-2 font-mono ml-1 uppercase">
-                        Secs : {timerSeconds}
-                      </span>
-                    </div>
-
-                    <div className="mt-3.5 flex items-center justify-center gap-1 text-xs text-amber-900/80 font-bold bg-amber-100/50 py-1.5 px-3 rounded-lg max-w-md mx-auto">
-                      <Flame className="w-4 h-4 text-orange-600" />
-                      <span>Votre score final sera calculé par rapport à votre chrono !</span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Screen 3: gameplay, dark navy with a chapter-tinted nebula glow (or a real photo, once available).
-                Hidden while browsing the chapter selection dashboard (no chapter chosen yet) so that
-                screen only shows the chapter cards, with no empty status/placeholder boxes below them. */}
-              {!(gameMode === 'campaign' && selectedCampaignChapterId === null) && (
-                <div
-                  className={`zone-grid game-nebula ${getChapterNebulaClass(displayChapterId)} w-full flex flex-col items-center font-sans`}
-                  style={
-                    displayChapterId && CHAPTER_PHOTOS[displayChapterId]
-                      ? {
-                          backgroundImage: `linear-gradient(180deg, rgba(11,17,32,0.5) 0%, rgba(11,17,32,0.87) 60%, rgba(11,17,32,0.97) 100%), url(${CHAPTER_PHOTOS[displayChapterId]})`,
-                          backgroundSize: 'cover',
-                          backgroundPosition: 'center',
-                        }
-                      : undefined
-                  }
-                >
-                  {/* Chapter-themed corner illustration: a small constellation plus a centerpiece
-                  motif (book / grapes / compass / planet / quill), standing in for a real photo.
-                  Skipped once a real chapter photo is set above, since it already carries the mood. */}
-                  {!(displayChapterId && CHAPTER_PHOTOS[displayChapterId]) &&
-                    (() => {
-                      const { accentText, Icon } = getChapterIllustrationTheme(displayChapterId);
-                      return (
-                        <div
-                          aria-hidden="true"
-                          className={`absolute -top-2 -right-2 sm:top-0 sm:right-0 w-56 h-48 sm:w-72 sm:h-60 pointer-events-none select-none overflow-visible ${accentText}`}
-                        >
-                          <svg
-                            viewBox="0 0 260 220"
-                            className="absolute inset-0 w-full h-full opacity-25"
-                          >
-                            <g stroke="currentColor" strokeWidth="1" fill="none">
-                              <line x1="40" y1="30" x2="112" y2="66" />
-                              <line x1="112" y1="66" x2="92" y2="132" />
-                              <line x1="112" y1="66" x2="190" y2="42" />
-                              <line x1="92" y1="132" x2="150" y2="172" />
-                              <line x1="190" y1="42" x2="230" y2="92" />
-                            </g>
-                            <g fill="currentColor">
-                              <circle cx="40" cy="30" r="2.5" />
-                              <circle cx="112" cy="66" r="3" />
-                              <circle cx="92" cy="132" r="2" />
-                              <circle cx="190" cy="42" r="2.5" />
-                              <circle cx="150" cy="172" r="2" />
-                              <circle cx="230" cy="92" r="2.5" />
-                            </g>
-                          </svg>
-
-                          {Icon ? (
-                            <Icon
-                              className="absolute top-6 right-7 sm:top-8 sm:right-9 w-24 h-24 sm:w-32 sm:h-32 opacity-[0.18]"
-                              strokeWidth={1}
-                            />
-                          ) : (
-                            <div className="absolute top-7 right-8 sm:top-9 sm:right-10 w-28 h-28 sm:w-36 sm:h-36">
-                              <div
-                                className="absolute inset-0 rounded-full opacity-30 blur-[0.5px]"
-                                style={{
-                                  background:
-                                    'radial-gradient(circle at 35% 30%, rgba(255,255,255,0.85), currentColor 45%, transparent 75%)',
-                                }}
-                              />
-                              <div
-                                className="absolute inset-0 rounded-[100%] border-2 opacity-25"
-                                style={{
-                                  borderColor: 'currentColor',
-                                  transform: 'rotate(-18deg) scaleY(0.3)',
-                                }}
-                              />
-                            </div>
-                          )}
                         </div>
                       );
                     })()}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* DAILY CHALLENGE MODE SECTION — dark glassmorphism, tinted with the Daily
+                 Challenge's own ruby accent (DAILY_CHALLENGE_ACCENT), same translucent-glow
+                 language as the rest of the game instead of the old flat cream/amber card. */
+              <div className="w-full flex flex-col items-center text-center">
+                <div
+                  className="border-2 rounded-3xl p-5 w-full relative overflow-hidden backdrop-blur-sm"
+                  style={{
+                    backgroundColor: 'rgba(20, 12, 14, 0.55)',
+                    borderColor: DAILY_CHALLENGE_ACCENT.border,
+                    boxShadow: `0 0 28px ${DAILY_CHALLENGE_ACCENT.glow}`,
+                  }}
+                >
+                  {/* Floating glow decoration */}
+                  <span
+                    className="absolute top-0 right-0 w-24 h-24 rounded-full blur-xl pointer-events-none"
+                    style={{ backgroundColor: DAILY_CHALLENGE_ACCENT.glow }}
+                  />
 
-                  {/* Active Level Header Board */}
-                  {(gameMode !== 'campaign' ||
-                    (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) &&
-                    !(gameEnded && resultStatus === 'won') && (
-                      <motion.div
-                        id="active-level-board"
-                        initial={{ opacity: 0, y: -10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="w-full bg-navy-light border border-navy-border rounded-lg p-5 mb-4 text-center md:text-left scroll-mt-6"
+                  <span
+                    className="text-[10px] font-mono font-black uppercase px-3 py-1 rounded-full mb-1.5 inline-block tracking-wider border"
+                    style={{
+                      backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                      borderColor: DAILY_CHALLENGE_ACCENT.border,
+                      color: '#fff',
+                    }}
+                  >
+                    ⚡ Mode Défi Chronométré ⚡
+                  </span>
+
+                  <h2 className="font-editorial font-bold text-2xl text-navy-text mt-2 flex items-center justify-center gap-1.5">
+                    La Grille du Jour
+                  </h2>
+
+                  <p className="text-navy-muted text-xs mt-1 font-semibold">
+                    Une grille unique, un score à inscrire au Panthéon. Changement quotidien
+                    automatique.
+                  </p>
+
+                  {/* Ticking Stop Watch */}
+                  <div className="flex items-center justify-center gap-2 mt-4 bg-navy/70 text-navy-text py-2.5 px-5 rounded-2xl max-w-xs mx-auto border border-white/10">
+                    <Clock
+                      className={`w-5 h-5 ${timerRunning ? 'animate-pulse' : ''}`}
+                      style={{ color: DAILY_CHALLENGE_ACCENT.border }}
+                    />
+                    <span className="font-mono text-xl font-bold tracking-widest text-navy-text">
+                      {formatTime(timerSeconds)}
+                    </span>
+                    <span className="text-navy-muted text-[10px] border-l border-white/10 pl-2 font-mono ml-1 uppercase">
+                      Secs : {timerSeconds}
+                    </span>
+                  </div>
+
+                  <div
+                    className="mt-3.5 flex items-center justify-center gap-1 text-xs font-bold py-1.5 px-3 rounded-lg max-w-md mx-auto border"
+                    style={{
+                      backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                      borderColor: `${DAILY_CHALLENGE_ACCENT.border}40`,
+                      color: '#fff',
+                    }}
+                  >
+                    <Flame className="w-4 h-4" style={{ color: DAILY_CHALLENGE_ACCENT.border }} />
+                    <span>Votre score final sera calculé par rapport à votre chrono !</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Screen 3: gameplay, dark navy with a chapter-tinted nebula glow (or a real photo, once available).
+                Hidden while browsing the chapter selection dashboard (no chapter chosen yet) so that
+                screen only shows the chapter cards, with no empty status/placeholder boxes below them. */}
+            {!(gameMode === 'campaign' && selectedCampaignChapterId === null) && (
+              <div
+                className={`zone-grid game-nebula ${gameMode === 'daily' ? 'nebula-ruby' : getChapterNebulaClass(displayChapterId)} w-full flex flex-col items-center font-sans`}
+                style={
+                  displayChapterId && CHAPTER_PHOTOS[displayChapterId]
+                    ? {
+                        backgroundImage: `linear-gradient(180deg, rgba(11,17,32,0.5) 0%, rgba(11,17,32,0.87) 60%, rgba(11,17,32,0.97) 100%), url(${CHAPTER_PHOTOS[displayChapterId]})`,
+                        backgroundSize: 'cover',
+                        backgroundPosition: 'center',
+                      }
+                    : undefined
+                }
+              >
+                {/* Chapter-themed corner illustration: a small constellation plus a centerpiece
+                  motif (book / grapes / compass / planet / quill), standing in for a real photo.
+                  Skipped once a real chapter photo is set above, since it already carries the mood. */}
+                {!(displayChapterId && CHAPTER_PHOTOS[displayChapterId]) &&
+                  (() => {
+                    const { accentText, Icon } =
+                      gameMode === 'daily'
+                        ? { accentText: 'text-[#E5484D]', Icon: Flame }
+                        : getChapterIllustrationTheme(displayChapterId);
+                    return (
+                      <div
+                        aria-hidden="true"
+                        className={`absolute -top-2 -right-2 sm:top-0 sm:right-0 w-56 h-48 sm:w-72 sm:h-60 pointer-events-none select-none overflow-visible ${accentText}`}
                       >
-                        <div className="flex flex-col items-center md:items-start">
-                          <div className="flex items-center gap-1.5 justify-center md:justify-start">
-                            <span className="text-[10px] uppercase bg-gold text-navy px-2 py-0.5 rounded-md font-bold tracking-wider">
-                              {gameMode === 'campaign'
-                                ? `Chapitre ${puzzle.chapterId}`
-                                : 'Défi du jour'}
-                            </span>
-                            {gameMode === 'campaign' && (
-                              <span className="text-[10px] text-navy-muted font-bold">
-                                Niveau {puzzle.levelId} : {puzzle.title}
-                              </span>
-                            )}
-                          </div>
-                          <h2 className="font-editorial font-bold text-xl text-navy-text mt-1 leading-tight">
-                            {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
-                          </h2>
-                        </div>
-                      </motion.div>
-                    )}
-
-                  {/* Notification / Alert Status Message banner */}
-                  {!(gameEnded && resultStatus === 'won') && (
-                    <div className="w-full mt-5 mb-2 px-1">
-                      <AnimatePresence mode="wait">
-                        <motion.div
-                          key={statusMessage.text || 'empty'}
-                          initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                          animate={{ opacity: 1, scale: 1, y: 0 }}
-                          exit={{ opacity: 0, scale: 0.96, y: 4 }}
-                          className={`w-full min-h-[46px] flex items-center justify-center text-center px-4 py-2.5 rounded-lg border transition-all duration-200 bg-navy-light ${
-                            !statusMessage.text
-                              ? 'border-navy-border'
-                              : statusMessage.type === 'error'
-                                ? 'border-rose-500'
-                                : statusMessage.type === 'success'
-                                  ? 'border-emerald-400'
-                                  : statusMessage.type === 'warning'
-                                    ? 'border-accent animate-shake'
-                                    : 'border-indigo'
-                          }`}
+                        <svg
+                          viewBox="0 0 260 220"
+                          className="absolute inset-0 w-full h-full opacity-25"
                         >
-                          {statusMessage.text ? (
-                            <div className="flex items-center justify-center gap-2">
-                              <span className="text-sm">
-                                {statusMessage.type === 'error' && '❌'}
-                                {statusMessage.type === 'success' && '✅'}
-                                {statusMessage.type === 'warning' &&
-                                  (statusMessage.text.includes('Presque') ? '⚡' : '⚠️')}
-                                {statusMessage.type === 'info' && '💡'}
-                              </span>
-                              <p
-                                className={`text-xs sm:text-sm font-bold tracking-wide ${
-                                  statusMessage.type === 'error'
-                                    ? 'text-rose-400'
-                                    : statusMessage.type === 'success'
-                                      ? 'text-emerald-400'
-                                      : statusMessage.type === 'warning'
-                                        ? 'text-accent'
-                                        : 'text-navy-text'
-                                }`}
-                              >
-                                {statusMessage.text}
-                              </p>
-                            </div>
-                          ) : (
-                            <p className="text-xs font-semibold text-navy-muted tracking-wide">
-                              Sélectionnez 4 mots et validez pour voir le résultat.
-                            </p>
+                          <g stroke="currentColor" strokeWidth="1" fill="none">
+                            <line x1="40" y1="30" x2="112" y2="66" />
+                            <line x1="112" y1="66" x2="92" y2="132" />
+                            <line x1="112" y1="66" x2="190" y2="42" />
+                            <line x1="92" y1="132" x2="150" y2="172" />
+                            <line x1="190" y1="42" x2="230" y2="92" />
+                          </g>
+                          <g fill="currentColor">
+                            <circle cx="40" cy="30" r="2.5" />
+                            <circle cx="112" cy="66" r="3" />
+                            <circle cx="92" cy="132" r="2" />
+                            <circle cx="190" cy="42" r="2.5" />
+                            <circle cx="150" cy="172" r="2" />
+                            <circle cx="230" cy="92" r="2.5" />
+                          </g>
+                        </svg>
+
+                        {Icon ? (
+                          <Icon
+                            className="absolute top-6 right-7 sm:top-8 sm:right-9 w-24 h-24 sm:w-32 sm:h-32 opacity-[0.18]"
+                            strokeWidth={1}
+                          />
+                        ) : (
+                          <div className="absolute top-7 right-8 sm:top-9 sm:right-10 w-28 h-28 sm:w-36 sm:h-36">
+                            <div
+                              className="absolute inset-0 rounded-full opacity-30 blur-[0.5px]"
+                              style={{
+                                background:
+                                  'radial-gradient(circle at 35% 30%, rgba(255,255,255,0.85), currentColor 45%, transparent 75%)',
+                              }}
+                            />
+                            <div
+                              className="absolute inset-0 rounded-[100%] border-2 opacity-25"
+                              style={{
+                                borderColor: 'currentColor',
+                                transform: 'rotate(-18deg) scaleY(0.3)',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                {/* Active Level Header Board */}
+                {(gameMode !== 'campaign' ||
+                  (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null)) &&
+                  !(gameEnded && resultStatus === 'won') && (
+                    <motion.div
+                      id="active-level-board"
+                      initial={{ opacity: 0, y: -10 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="w-full bg-navy-light border border-navy-border rounded-lg p-5 mb-4 flex items-center gap-4 justify-center md:justify-start text-center md:text-left scroll-mt-6"
+                    >
+                      {gameMode === 'campaign' &&
+                        (() => {
+                          const headerAccent =
+                            CHAPTER_CELL_ACCENTS[puzzle.chapterId] || CHAPTER_CELL_ACCENTS[1];
+                          const HeaderChapterIcon =
+                            CHAPTER_ICONS[(puzzle.chapterId - 1) % CHAPTER_ICONS.length];
+                          return (
+                            <span
+                              className="flex items-center justify-center p-2 rounded-lg shrink-0 border backdrop-blur-sm"
+                              style={{
+                                backgroundColor: headerAccent.glow,
+                                borderColor: `${headerAccent.border}40`,
+                              }}
+                            >
+                              <HeaderChapterIcon
+                                className="w-6 h-6"
+                                style={{ color: headerAccent.border }}
+                                strokeWidth={1.5}
+                              />
+                            </span>
+                          );
+                        })()}
+                      <div className="flex flex-col items-center md:items-start">
+                        <div className="flex items-center gap-1.5 justify-center md:justify-start">
+                          <span className="text-[10px] uppercase bg-gold text-navy px-2 py-0.5 rounded-md font-bold tracking-wider">
+                            {gameMode === 'campaign'
+                              ? `Chapitre ${puzzle.chapterId}`
+                              : 'Défi du jour'}
+                          </span>
+                          {gameMode === 'campaign' && (
+                            <span className="text-[10px] text-navy-muted font-bold">
+                              Niveau {puzzle.levelId} : {puzzle.title}
+                            </span>
                           )}
-                        </motion.div>
-                      </AnimatePresence>
-                    </div>
+                        </div>
+                        <h2 className="font-editorial font-bold text-xl text-navy-text mt-1 leading-tight">
+                          {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
+                        </h2>
+                      </div>
+                    </motion.div>
                   )}
 
-                  {/* Main gameplay area wrapper */}
-                  {gameMode !== 'campaign' ||
-                  (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null) ? (
-                    <>
-                      {/* Solved categories displaying fully solved blocks */}
-                      {!(gameEnded && resultStatus === 'won') && (
-                        <div className="w-full flex flex-col gap-3 mb-4 font-ui">
-                          <AnimatePresence mode="popLayout">
-                            {solvedCats.map((catIdx) => {
-                              const cat = puzzle.cats[catIdx];
-                              const glow = getDifficultyGlowStyles(cat.difficulty);
-                              return (
-                                <motion.div
-                                  key={cat.name}
-                                  initial={{ opacity: 0, scale: 0.94, y: -6 }}
-                                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                                  exit={{ opacity: 0, scale: 0.9 }}
-                                  transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-                                  style={glow.cardStyle}
-                                  className="w-full rounded-lg p-4 flex flex-col items-center justify-center text-center select-none text-noir-text backdrop-blur-sm transition-all duration-200 ease-out"
-                                >
-                                  <span
-                                    className="text-[10px] uppercase font-ui tracking-widest font-bold mb-0.5"
-                                    style={glow.labelStyle}
-                                  >
-                                    {getDifficultyTitle(cat.difficulty)}
-                                  </span>
-                                  <h3 className="font-display text-lg font-bold tracking-tight leading-tight">
-                                    {cat.name}
-                                  </h3>
-                                  <p className="text-xs font-bold tracking-wide mt-1.5 uppercase opacity-90">
-                                    {cat.words.join('  •  ')}
-                                  </p>
-                                </motion.div>
-                              );
-                            })}
-                          </AnimatePresence>
-                        </div>
-                      )}
-
-                      {/* 3. Interactive GRID of words OR Challenge Screen */}
-                      {!gameEnded && solvedCats.length === 3 ? (
-                        /* Challenge Screen */
-                        <div
-                          className={`w-full bg-navy-light border rounded-lg p-6 mb-4 text-center transition-all ${isChallengeShaking ? 'animate-shake border-rose-500 bg-rose-500/5' : 'border-navy-border'}`}
-                        >
-                          <h3 className="text-sm font-bold uppercase tracking-widest text-gold mb-3">
-                            Défi Final !
-                          </h3>
-                          <p className="text-navy-text text-xs sm:text-sm md:text-base font-bold leading-relaxed max-w-sm mx-auto mb-6">
-                            Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de
-                            ces 4 derniers mots ?
-                          </p>
-
-                          {/* Grid showing the 4 remaining words */}
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-xl mx-auto mb-6">
-                            {getActiveWordItems().map((item) => (
-                              <div
-                                key={item.id}
-                                className="bg-navy border border-navy-border rounded-lg p-4 text-xs sm:text-sm font-bold tracking-wide text-navy-text flex items-center justify-center text-center select-none h-14"
-                              >
-                                {item.word}
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Text Input Form */}
-                          <form
-                            onSubmit={handleSubmitChallengeAnswer}
-                            className="w-full max-w-sm mx-auto flex flex-col items-center gap-4"
-                          >
-                            <input
-                              type="text"
-                              value={challengeValue}
-                              onChange={(e) => setChallengeValue(e.target.value)}
-                              placeholder="Tapez le point commun..."
-                              className={`w-full px-5 py-3 rounded-lg border focus:outline-none focus:ring-2 focus:ring-gold/40 text-navy-text text-center font-semibold text-sm sm:text-base transition-all bg-navy ${isChallengeShaking ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-navy-border'}`}
-                              autoFocus
-                            />
-                            <button
-                              type="submit"
-                              disabled={!challengeValue.trim()}
-                              className={`py-2.5 px-8 rounded-lg text-xs sm:text-sm font-bold transition-all border ${
-                                challengeValue.trim()
-                                  ? 'bg-gold text-navy border-transparent cursor-pointer hover:opacity-90'
-                                  : 'bg-transparent text-navy-muted border-navy-border cursor-not-allowed'
+                {/* Notification / Alert Status Message banner */}
+                {!(gameEnded && resultStatus === 'won') && (
+                  <div className="w-full mt-5 mb-2 px-1">
+                    <AnimatePresence mode="wait">
+                      <motion.div
+                        key={statusMessage.text || 'empty'}
+                        initial={{ opacity: 0, scale: 0.96, y: -4 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.96, y: 4 }}
+                        className={`w-full min-h-[46px] flex items-center justify-center text-center px-4 py-2.5 rounded-lg border transition-all duration-200 ${
+                          !statusMessage.text
+                            ? 'border-navy-border bg-navy-light'
+                            : statusMessage.type === 'error'
+                              ? 'animate-shake backdrop-blur-sm'
+                              : statusMessage.type === 'success'
+                                ? 'border-emerald-400 bg-navy-light'
+                                : statusMessage.type === 'warning'
+                                  ? 'border-accent animate-shake bg-navy-light'
+                                  : 'border-indigo bg-navy-light'
+                        }`}
+                        style={
+                          statusMessage.type === 'error'
+                            ? {
+                                backgroundColor: ERROR_GLOW_ACCENT.bg,
+                                borderColor: ERROR_GLOW_ACCENT.border,
+                                boxShadow: `0 0 16px ${ERROR_GLOW_ACCENT.glow}`,
+                              }
+                            : undefined
+                        }
+                      >
+                        {statusMessage.text ? (
+                          <div className="flex items-center justify-center gap-2">
+                            <span className="text-sm">
+                              {statusMessage.type === 'error' &&
+                                (statusMessage.text.includes('trop') ||
+                                statusMessage.text.includes('moitié')
+                                  ? '⚡'
+                                  : '❌')}
+                              {statusMessage.type === 'success' && '✅'}
+                              {statusMessage.type === 'warning' && '⚠️'}
+                              {statusMessage.type === 'info' && '💡'}
+                            </span>
+                            <p
+                              className={`text-xs sm:text-sm font-bold tracking-wide ${
+                                statusMessage.type === 'error'
+                                  ? 'text-rose-100'
+                                  : statusMessage.type === 'success'
+                                    ? 'text-emerald-400'
+                                    : statusMessage.type === 'warning'
+                                      ? 'text-accent'
+                                      : 'text-navy-text'
                               }`}
                             >
-                              Valider
-                            </button>
-                          </form>
-                        </div>
-                      ) : (
-                        /* Normal gameplay Grid and previews */
-                        <>
-                          {getActiveWordItems().length > 0 && (
-                            <div className="relative w-full border border-navy-border rounded-lg p-3">
-                              <div className="w-full grid grid-cols-4 gap-3">
-                                {getActiveWordItems().map((item) => {
-                                  const isSelected = selectedWords.includes(item.word);
-                                  const isShaking = shakingCells.includes(item.word);
-                                  const cellTheme = getCellThemeStyles(
-                                    isSelected,
-                                    isShaking,
-                                    puzzle.chapterId,
-                                  );
+                              {statusMessage.text}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-xs font-semibold text-navy-muted tracking-wide">
+                            Sélectionnez 4 mots et validez pour voir le résultat.
+                          </p>
+                        )}
+                      </motion.div>
+                    </AnimatePresence>
+                  </div>
+                )}
 
-                                  return (
-                                    <button
-                                      key={item.id}
-                                      id={`cell-${item.word}`}
-                                      onClick={() => handleWordClick(item.word)}
-                                      style={cellTheme.style}
-                                      className={`cell-interactive w-full aspect-square md:h-[88px] md:aspect-auto rounded-2xl p-2.5 flex items-center justify-center text-center font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer focus:outline-none select-none border transition-all duration-150 ${cellTheme.className}`}
-                                    >
-                                      <span className="hyphens-auto line-clamp-3 leading-snug w-full px-0.5 break-all">
-                                        {item.word}
-                                      </span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              {/* Transparent overlay on failed level directly on top of the grid */}
-                              {gameEnded && resultStatus === 'lost' && (
-                                <motion.div
-                                  initial={{ opacity: 0 }}
-                                  animate={{ opacity: 1 }}
-                                  className="absolute inset-0 bg-navy/95 backdrop-blur-[2.5px] rounded-lg flex flex-col items-center justify-center p-4 text-center z-20 border border-rose-500/30"
+                {/* Main gameplay area wrapper */}
+                {gameMode !== 'campaign' ||
+                (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null) ? (
+                  <>
+                    {/* Solved categories displaying fully solved blocks */}
+                    {!(gameEnded && resultStatus === 'won') && (
+                      <div className="w-full flex flex-col gap-3 mb-4 font-ui">
+                        <AnimatePresence mode="popLayout">
+                          {solvedCats.map((catIdx) => {
+                            const cat = puzzle.cats[catIdx];
+                            const glow = getDifficultyGlowStyles(cat.difficulty);
+                            return (
+                              <motion.div
+                                key={cat.name}
+                                initial={{ opacity: 0, scale: 0.94, y: -6 }}
+                                animate={{ opacity: 1, scale: 1, y: 0 }}
+                                exit={{ opacity: 0, scale: 0.9 }}
+                                transition={{ type: 'spring', stiffness: 300, damping: 20 }}
+                                style={glow.cardStyle}
+                                className="w-full rounded-lg p-4 flex flex-col items-center justify-center text-center select-none text-noir-text backdrop-blur-sm transition-all duration-200 ease-out"
+                              >
+                                <span
+                                  className="text-[10px] uppercase font-ui tracking-widest font-bold mb-0.5"
+                                  style={glow.labelStyle}
                                 >
-                                  <div className="bg-rose-500/10 text-rose-400 p-2.5 rounded-full mb-2 border border-rose-500/30">
-                                    <X className="w-7 h-7" />
-                                  </div>
-                                  <h4 className="font-editorial font-bold text-lg sm:text-xl text-navy-text leading-tight">
-                                    Niveau Échoué ! 😭
-                                  </h4>
-                                  <p className="text-navy-muted text-[10.5px] sm:text-xs mt-2 max-w-sm px-2 leading-relaxed font-semibold">
-                                    Vous avez épuisé vos 4 vies sur cette grille complexe de
-                                    l'auteur. Les catégories non trouvées restent masquées pour
-                                    éviter de vous spoiler ! 🤫
-                                  </p>
+                                  {getDifficultyTitle(cat.difficulty)}
+                                </span>
+                                <h3 className="font-display text-lg font-bold tracking-tight leading-tight">
+                                  {cat.name}
+                                </h3>
+                                <p className="text-xs font-bold tracking-wide mt-1.5 uppercase opacity-90">
+                                  {cat.words.join('  •  ')}
+                                </p>
+                              </motion.div>
+                            );
+                          })}
+                        </AnimatePresence>
+                      </div>
+                    )}
 
-                                  <div className="flex flex-wrap gap-2 mt-4 justify-center">
-                                    {gameMode === 'campaign' && (
-                                      <button
-                                        onClick={handleRetryLevel}
-                                        className="py-2 px-4 bg-accent hover:opacity-90 text-navy font-bold rounded-lg text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-                                      >
-                                        <RefreshCw className="w-3 h-3" />
-                                        Retenter le niveau
-                                      </button>
-                                    )}
+                    {/* 3. Interactive GRID of words OR Challenge Screen */}
+                    {!gameEnded && solvedCats.length === 3 ? (
+                      /* Challenge Screen */
+                      <div
+                        className={`w-full bg-navy-light border rounded-lg p-6 mb-4 text-center transition-all ${isChallengeShaking ? 'animate-shake border-rose-500 bg-rose-500/5' : 'border-navy-border'}`}
+                      >
+                        <h3 className="text-sm font-bold uppercase tracking-widest text-gold mb-3">
+                          Défi Final !
+                        </h3>
+                        <p className="text-navy-text text-xs sm:text-sm md:text-base font-bold leading-relaxed max-w-sm mx-auto mb-6">
+                          Vous avez trouvé les 3 premiers groupes ! Quel est le point commun de ces
+                          4 derniers mots ?
+                        </p>
 
-                                    {gameMode === 'campaign' ? (
+                        {/* Grid showing the 4 remaining words */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-xl mx-auto mb-6">
+                          {getActiveWordItems().map((item) => (
+                            <div
+                              key={item.id}
+                              className="bg-navy border border-navy-border rounded-lg p-4 text-xs sm:text-sm font-bold tracking-wide text-navy-text flex items-center justify-center text-center select-none h-14"
+                            >
+                              {item.word}
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Text Input Form */}
+                        <form
+                          onSubmit={handleSubmitChallengeAnswer}
+                          className="w-full max-w-sm mx-auto flex flex-col items-center gap-4"
+                        >
+                          <input
+                            type="text"
+                            value={challengeValue}
+                            onChange={(e) => setChallengeValue(e.target.value)}
+                            placeholder="Tapez le point commun..."
+                            className={`w-full px-5 py-3 rounded-lg border focus:outline-none focus:ring-2 focus:ring-gold/40 text-navy-text text-center font-semibold text-sm sm:text-base transition-all bg-navy ${isChallengeShaking ? 'border-rose-500 ring-2 ring-rose-500/20' : 'border-navy-border'}`}
+                            autoFocus
+                          />
+                          <button
+                            type="submit"
+                            disabled={!challengeValue.trim()}
+                            className={`py-2.5 px-8 rounded-lg text-xs sm:text-sm font-bold transition-all border ${
+                              challengeValue.trim()
+                                ? 'bg-gold text-navy border-transparent cursor-pointer hover:opacity-90'
+                                : 'bg-transparent text-navy-muted border-navy-border cursor-not-allowed'
+                            }`}
+                          >
+                            Valider
+                          </button>
+                        </form>
+                      </div>
+                    ) : (
+                      /* Normal gameplay Grid and previews */
+                      <>
+                        {getActiveWordItems().length > 0 && (
+                          <div className="relative w-full border border-navy-border rounded-lg p-3">
+                            <div className="w-full grid grid-cols-4 gap-3">
+                              {getActiveWordItems().map((item) => {
+                                const isSelected = selectedWords.includes(item.word);
+                                const isShaking = shakingCells.includes(item.word);
+                                const cellTheme = getCellThemeStyles(
+                                  isSelected,
+                                  isShaking,
+                                  gameplayAccent,
+                                );
+
+                                return (
+                                  <button
+                                    key={item.id}
+                                    id={`cell-${item.word}`}
+                                    onClick={() => handleWordClick(item.word)}
+                                    style={cellTheme.style}
+                                    className={`cell-interactive w-full aspect-square md:h-[88px] md:aspect-auto rounded-2xl p-2.5 flex items-center justify-center text-center font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer focus:outline-none select-none border transition-all duration-150 ${cellTheme.className}`}
+                                  >
+                                    <span className="hyphens-auto line-clamp-3 leading-snug w-full px-0.5 break-all">
+                                      {item.word}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Transparent overlay on failed level directly on top of the grid */}
+                            {gameEnded && resultStatus === 'lost' && (
+                              <motion.div
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                className="absolute inset-0 bg-navy/95 backdrop-blur-[2.5px] rounded-lg flex flex-col items-center justify-center p-4 text-center z-20 border border-rose-500/30"
+                              >
+                                <div className="bg-rose-500/10 text-rose-400 p-2.5 rounded-full mb-2 border border-rose-500/30">
+                                  <X className="w-7 h-7" />
+                                </div>
+                                <h4 className="font-editorial font-bold text-lg sm:text-xl text-navy-text leading-tight">
+                                  Niveau Échoué ! 😭
+                                </h4>
+                                <p className="text-navy-muted text-[10.5px] sm:text-xs mt-2 max-w-sm px-2 leading-relaxed font-semibold">
+                                  Vous avez épuisé vos 4 vies sur cette grille complexe de l'auteur.
+                                  Les catégories non trouvées restent masquées pour éviter de vous
+                                  spoiler ! 🤫
+                                </p>
+
+                                <div className="flex flex-wrap gap-2 mt-4 justify-center">
+                                  {gameMode === 'campaign' && (
+                                    <button
+                                      onClick={handleRetryLevel}
+                                      className="py-2 px-4 bg-accent hover:opacity-90 text-navy font-bold rounded-lg text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                                    >
+                                      <RefreshCw className="w-3 h-3" />
+                                      Retenter le niveau
+                                    </button>
+                                  )}
+
+                                  {gameMode === 'campaign' ? (
+                                    <button
+                                      onClick={() => {
+                                        playSfx(300, 'sine', 0.08);
+                                        setSelectedCampaignChapterId(null);
+                                        localStorage.removeItem('connexions_selected_chapter');
+                                        setSelectedCampaignLevelId(null);
+                                        localStorage.removeItem('connexions_selected_level');
+                                      }}
+                                      className="py-2 px-4 bg-navy-light hover:bg-navy-border text-navy-text border border-navy-border font-bold rounded-lg text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                                    >
+                                      Retour aux Chapitres
+                                    </button>
+                                  ) : (
+                                    <div className="flex items-center gap-2">
                                       <button
-                                        onClick={() => {
-                                          playSfx(300, 'sine', 0.08);
-                                          setSelectedCampaignChapterId(null);
-                                          localStorage.removeItem('connexions_selected_chapter');
-                                          setSelectedCampaignLevelId(null);
-                                          localStorage.removeItem('connexions_selected_level');
-                                        }}
-                                        className="py-2 px-4 bg-navy-light hover:bg-navy-border text-navy-text border border-navy-border font-bold rounded-lg text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                                      >
-                                        Retour aux Chapitres
-                                      </button>
-                                    ) : (
-                                      <button
-                                        onClick={handleShareScoreCopy}
+                                        onClick={handleNativeShareResult}
                                         className="py-2 px-4 bg-navy-light hover:bg-navy-border text-navy-text border border-navy-border font-bold rounded-lg text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                                       >
                                         <Share2 className="w-3.5 h-3.5" />
                                         Partager mes résultats
                                       </button>
-                                    )}
-                                  </div>
-                                </motion.div>
-                              )}
-
-                              {/* Overlay start & countdown for the Daily Challenge */}
-                              {gameMode === 'daily' && !dailyStarted && !gameEnded && (
-                                <motion.div
-                                  initial={{ opacity: 0 }}
-                                  animate={{ opacity: 1 }}
-                                  className="absolute inset-0 bg-navy-light rounded-lg flex flex-col items-center justify-center p-6 text-center z-20 border border-navy-border"
-                                >
-                                  {dailyCountdown === null ? (
-                                    <>
-                                      <div className="bg-accent/15 text-accent p-3.5 rounded-full mb-3 border border-accent/30">
-                                        <Clock className="w-8 h-8 animate-pulse" />
-                                      </div>
-                                      <h4 className="font-editorial font-bold text-xl sm:text-2xl text-navy-text leading-tight">
-                                        Le Défi du Jour ⏱️
-                                      </h4>
-                                      <p className="text-navy-muted text-xs sm:text-sm mt-2 max-w-sm px-4 leading-relaxed font-semibold">
-                                        Trouvez les connexions thématiques cachées dans la grille le
-                                        plus vite possible. Dès que vous lancez, le compteur démarre
-                                        !
-                                      </p>
-
                                       <button
-                                        onClick={() => {
-                                          handleUserGestureAudioTrigger();
-                                          playSfx(300, 'sine', 0.1, 0.1);
-                                          setDailyCountdown(3);
-                                        }}
-                                        className="mt-6 py-3 px-8 bg-accent hover:opacity-90 text-navy hover:scale-105 active:scale-95 font-bold rounded-lg text-sm flex items-center gap-2 transition-all cursor-pointer"
+                                        onClick={handleDownloadResultImage}
+                                        title="Télécharger l'image"
+                                        aria-label="Télécharger l'image"
+                                        className="p-2 bg-navy-light hover:bg-navy-border text-navy-text border border-navy-border font-bold rounded-lg transition-colors cursor-pointer"
                                       >
-                                        <span>Commencer le puzzle</span>
+                                        <Download className="w-3.5 h-3.5" />
                                       </button>
-                                    </>
-                                  ) : (
-                                    <div className="flex flex-col items-center justify-center">
-                                      <motion.span
-                                        key={dailyCountdown}
-                                        initial={{ opacity: 0, scale: 0.3 }}
-                                        animate={{ opacity: 1, scale: 1.4 }}
-                                        transition={{ type: 'spring', stiffness: 450, damping: 15 }}
-                                        className="text-8xl font-editorial font-bold text-navy-text tracking-tighter"
-                                      >
-                                        {dailyCountdown === 0 ? 'GO !' : dailyCountdown}
-                                      </motion.span>
-                                      <p className="text-[10px] uppercase tracking-widest text-navy-muted font-bold mt-6">
-                                        Le chrono va démarrer...
-                                      </p>
                                     </div>
                                   )}
-                                </motion.div>
-                              )}
-                            </div>
-                          )}
+                                </div>
+                              </motion.div>
+                            )}
 
-                          {/* Selected category elements definition preview. Always rendered (just
+                            {/* Overlay start & countdown for the Daily Challenge */}
+                            {gameMode === 'daily' && !dailyStarted && !gameEnded && (
+                              <motion.div
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                className="absolute inset-0 bg-navy-light rounded-lg flex flex-col items-center justify-center p-6 text-center z-20 border border-navy-border"
+                              >
+                                {dailyCountdown === null ? (
+                                  <>
+                                    <div
+                                      className="p-3.5 rounded-full mb-3 border"
+                                      style={{
+                                        backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                                        borderColor: `${DAILY_CHALLENGE_ACCENT.border}4D`,
+                                        color: DAILY_CHALLENGE_ACCENT.border,
+                                      }}
+                                    >
+                                      <Clock className="w-8 h-8 animate-pulse" />
+                                    </div>
+                                    <h4 className="font-editorial font-bold text-xl sm:text-2xl text-navy-text leading-tight">
+                                      Le Défi du Jour ⏱️
+                                    </h4>
+                                    <p className="text-navy-muted text-xs sm:text-sm mt-2 max-w-sm px-4 leading-relaxed font-semibold">
+                                      Trouvez les connexions thématiques cachées dans la grille le
+                                      plus vite possible. Dès que vous lancez, le compteur démarre !
+                                    </p>
+
+                                    <button
+                                      onClick={() => {
+                                        handleUserGestureAudioTrigger();
+                                        playSfx(300, 'sine', 0.1, 0.1);
+                                        setDailyCountdown(3);
+                                      }}
+                                      className="mt-6 py-3 px-8 hover:opacity-90 text-white hover:scale-105 active:scale-95 font-bold rounded-lg text-sm flex items-center gap-2 transition-all cursor-pointer"
+                                      style={{ backgroundColor: DAILY_CHALLENGE_ACCENT.border }}
+                                    >
+                                      <span>Commencer le puzzle</span>
+                                    </button>
+                                  </>
+                                ) : (
+                                  <div className="flex flex-col items-center justify-center">
+                                    <motion.span
+                                      key={dailyCountdown}
+                                      initial={{ opacity: 0, scale: 0.3 }}
+                                      animate={{ opacity: 1, scale: 1.4 }}
+                                      transition={{ type: 'spring', stiffness: 450, damping: 15 }}
+                                      className="text-8xl font-editorial font-bold text-navy-text tracking-tighter"
+                                    >
+                                      {dailyCountdown === 0 ? 'GO !' : dailyCountdown}
+                                    </motion.span>
+                                    <p className="text-[10px] uppercase tracking-widest text-navy-muted font-bold mt-6">
+                                      Le chrono va démarrer...
+                                    </p>
+                                  </div>
+                                )}
+                              </motion.div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Selected category elements definition preview. Always rendered (just
                             hidden when empty) so this line's height never appears/disappears as
                             words get selected - otherwise the zone-grid's height would shift and
                             the cover-sized background photo behind it would visibly reposition. */}
-                          <div
-                            className={`w-full mt-4 bg-navy-light border border-navy-border p-2.5 rounded-lg text-center text-xs text-navy-muted ${
-                              selectedWords.length === 0 ? 'invisible' : ''
-                            }`}
-                          >
-                            Sélection :{' '}
-                            <span className="font-bold text-navy-text">
-                              {selectedWords.join(', ')}
-                            </span>{' '}
-                            ({selectedWords.length}/4)
-                          </div>
-                        </>
-                      )}
+                        <div
+                          className={`w-full mt-4 bg-navy-light border border-navy-border p-2.5 rounded-lg text-center text-xs text-navy-muted ${
+                            selectedWords.length === 0 ? 'invisible' : ''
+                          }`}
+                        >
+                          Sélection :{' '}
+                          <span className="font-bold text-navy-text">
+                            {selectedWords.join(', ')}
+                          </span>{' '}
+                          ({selectedWords.length}/4)
+                        </div>
+                      </>
+                    )}
 
-                      {/* Lives & Attempts markers board */}
-                      {!gameEnded && (
-                        <div className="flex flex-col items-center mt-6 w-full bg-navy-light p-3 rounded-lg border border-navy-border">
-                          <div className="flex items-center gap-3">
-                            <span className="text-xs font-bold text-navy-muted uppercase tracking-wider">
-                              Chances restantes :
-                            </span>
-                            <div className="flex gap-2">
-                              {[1, 2, 3, 4].map((pt) => {
-                                const active = pt <= lives;
-                                return (
-                                  <span
-                                    key={pt}
-                                    className={`w-3 h-3 rounded-full transition-all duration-300 ${
-                                      active ? 'bg-gold scale-105' : 'bg-navy-border scale-90'
-                                    }`}
-                                  />
-                                );
-                              })}
-                            </div>
+                    {/* Lives & Attempts markers board */}
+                    {!gameEnded && (
+                      <div className="flex flex-col items-center mt-6 w-full bg-navy-light p-3 rounded-lg border border-navy-border">
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs font-bold text-navy-muted uppercase tracking-wider">
+                            Chances restantes :
+                          </span>
+                          <div className="flex gap-2">
+                            {[1, 2, 3, 4].map((pt) => {
+                              const active = pt <= lives;
+                              const justLost = pt === lostLifePoint;
+                              return (
+                                <span
+                                  key={pt}
+                                  className="w-3 h-3 rounded-full transition-all duration-300 ease-out"
+                                  style={{
+                                    backgroundColor: justLost
+                                      ? ERROR_GLOW_ACCENT.border
+                                      : active
+                                        ? 'var(--color-gold)'
+                                        : 'var(--color-navy-border)',
+                                    boxShadow: justLost
+                                      ? `0 0 8px ${ERROR_GLOW_ACCENT.glow}`
+                                      : active
+                                        ? '0 0 6px rgba(201, 154, 60, 0.45)'
+                                        : 'none',
+                                    transform: active || justLost ? 'scale(1.05)' : 'scale(0.9)',
+                                  }}
+                                />
+                              );
+                            })}
                           </div>
                         </div>
-                      )}
+                      </div>
+                    )}
 
-                      {/* 4. Result/History actions buttons block */}
-                      {gameEnded && resultStatus === 'won' && (
-                        <>
-                          <motion.div
-                            id="victory-board"
-                            initial={{ opacity: 0, y: 12 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            className="w-full bg-navy-light/50 backdrop-blur-sm border border-white/10 rounded-lg p-6 mt-6 text-center flex flex-col items-center scroll-mt-6 font-ui"
+                    {/* 4. Result/History actions buttons block */}
+                    {gameEnded && resultStatus === 'won' && (
+                      <>
+                        <motion.div
+                          id="victory-board"
+                          initial={{ opacity: 0, y: 12 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          className="w-full bg-navy-light/50 backdrop-blur-sm border border-white/10 rounded-lg p-6 mt-6 text-center flex flex-col items-center scroll-mt-6 font-ui"
+                        >
+                          <span
+                            className="text-[10px] font-ui uppercase px-2.5 py-0.5 rounded-md font-bold mb-3 inline-block tracking-wider border"
+                            style={{
+                              backgroundColor: DIFFICULTY_GLOW_ACCENTS.medium.bg,
+                              borderColor: DIFFICULTY_GLOW_ACCENTS.medium.border,
+                              color: DIFFICULTY_GLOW_ACCENTS.medium.border,
+                              boxShadow: `0 0 12px ${DIFFICULTY_GLOW_ACCENTS.medium.glow}`,
+                            }}
                           >
-                            <span
-                              className="text-[10px] font-ui uppercase px-2.5 py-0.5 rounded-md font-bold mb-3 inline-block tracking-wider border"
-                              style={{
-                                backgroundColor: DIFFICULTY_GLOW_ACCENTS.medium.bg,
-                                borderColor: DIFFICULTY_GLOW_ACCENTS.medium.border,
-                                color: DIFFICULTY_GLOW_ACCENTS.medium.border,
-                                boxShadow: `0 0 12px ${DIFFICULTY_GLOW_ACCENTS.medium.glow}`,
-                              }}
-                            >
-                              Grille Résolue
-                            </span>
-                            <h3 className="font-display font-bold text-3xl text-noir-text">
-                              Bravo !
-                            </h3>
-                            <p className="text-noir-muted text-xs mt-1.5 max-w-sm font-semibold">
-                              Vous avez trouvé toutes les connexions linguistiques en{' '}
-                              {guesses.length} tentative(s) !
-                            </p>
+                            Grille Résolue
+                          </span>
+                          <h3 className="font-display font-bold text-3xl text-noir-text">
+                            Bravo !
+                          </h3>
+                          <p className="text-noir-muted text-xs mt-1.5 max-w-sm font-semibold">
+                            Vous avez trouvé toutes les connexions linguistiques en {guesses.length}{' '}
+                            tentative(s) !
+                          </p>
 
-                            {/* 4 colored squares recapping the categories */}
-                            <div className="grid grid-cols-4 gap-2 w-full max-w-sm mt-5">
-                              {puzzle.cats.map((cat, cIdx) => {
-                                const glow = getDifficultyGlowStyles(cat.difficulty);
-                                return (
-                                  <div
-                                    key={cIdx}
-                                    style={glow.cardStyle}
-                                    className="aspect-square rounded-md flex items-center justify-center p-1 text-center text-noir-text backdrop-blur-sm transition-all duration-200 ease-out"
-                                  >
-                                    <span className="text-[8px] font-bold uppercase leading-tight line-clamp-3">
-                                      {cat.name}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                            </div>
+                          {/* 4 colored squares recapping the categories */}
+                          <div className="grid grid-cols-4 gap-2 w-full max-w-sm mt-5">
+                            {puzzle.cats.map((cat, cIdx) => {
+                              const glow = getDifficultyGlowStyles(cat.difficulty);
+                              return (
+                                <div
+                                  key={cIdx}
+                                  style={glow.cardStyle}
+                                  className="aspect-square rounded-md flex items-center justify-center p-1 text-center text-noir-text backdrop-blur-sm transition-all duration-200 ease-out"
+                                >
+                                  <span className="text-[8px] font-bold uppercase leading-tight line-clamp-3">
+                                    {cat.name}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
 
-                            {/* Stats side by side: erreurs + temps (défi du jour) / tentatives (campagne) */}
-                            <div className="flex gap-3 mt-5 w-full max-w-sm">
-                              <div className="flex-1 bg-white/5 border border-white/10 backdrop-blur-sm rounded-lg py-3">
-                                <div className="text-xl font-display font-bold text-noir-text">
-                                  {4 - lives}
-                                </div>
-                                <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5">
-                                  Erreurs
-                                </div>
+                          {/* Stats side by side: erreurs + temps (défi du jour) / tentatives (campagne)
+                              + score (défi du jour uniquement), tinted with the daily ruby accent. */}
+                          <div className="flex gap-3 mt-5 w-full max-w-sm">
+                            <div className="flex-1 bg-white/5 border border-white/10 backdrop-blur-sm rounded-lg py-3">
+                              <div className="text-xl font-display font-bold text-noir-text">
+                                {4 - lives}
                               </div>
-                              <div className="flex-1 bg-white/5 border border-white/10 backdrop-blur-sm rounded-lg py-3">
-                                <div className="text-xl font-display font-bold text-noir-text">
-                                  {gameMode === 'daily' ? formatTime(timerSeconds) : guesses.length}
-                                </div>
-                                <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5">
-                                  {gameMode === 'daily' ? 'Temps' : 'Tentatives'}
-                                </div>
+                              <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5">
+                                Erreurs
                               </div>
                             </div>
-
-                            {gameMode === 'campaign' && (
-                              <motion.div
-                                animate={{ y: [0, -4, 0] }}
-                                transition={{
-                                  duration: 2,
-                                  repeat: Infinity,
-                                  ease: 'easeInOut',
+                            <div className="flex-1 bg-white/5 border border-white/10 backdrop-blur-sm rounded-lg py-3">
+                              <div className="text-xl font-display font-bold text-noir-text">
+                                {gameMode === 'daily' ? formatTime(timerSeconds) : guesses.length}
+                              </div>
+                              <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5">
+                                {gameMode === 'daily' ? 'Temps' : 'Tentatives'}
+                              </div>
+                            </div>
+                            {gameMode === 'daily' && dailyRunResult && (
+                              <div
+                                className="flex-1 backdrop-blur-sm border-2 rounded-lg py-3 relative"
+                                style={{
+                                  backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                                  borderColor: DAILY_CHALLENGE_ACCENT.border,
+                                  boxShadow: `0 0 16px ${DAILY_CHALLENGE_ACCENT.glow}`,
                                 }}
-                                className="mt-5 bg-white/5 border border-white/10 backdrop-blur-sm rounded-lg p-4 w-full max-w-sm flex flex-col items-center"
                               >
-                                <span className="text-[9px] font-ui text-noir-muted uppercase font-bold tracking-widest">
-                                  Étoiles obtenues
-                                </span>
-                                <div className="flex gap-1 mt-1.5">
-                                  {[1, 2, 3].map((sIdx) => (
-                                    <Star
-                                      key={sIdx}
-                                      className={`w-6 h-6 ${
-                                        sIdx <= (lives === 4 ? 3 : lives >= 2 ? 2 : 1)
-                                          ? 'text-noir-orange fill-noir-orange drop-shadow-[0_0_6px_rgba(255,92,57,0.55)]'
-                                          : 'text-noir-border fill-noir-border'
-                                      }`}
-                                    />
-                                  ))}
+                                <div
+                                  className="text-xl font-display font-bold"
+                                  style={{ color: DAILY_CHALLENGE_ACCENT.border }}
+                                >
+                                  {Math.round(dailyRunResult.score)}
                                 </div>
-                                <span className="text-[10px] text-noir-muted font-ui mt-2 font-medium">
-                                  ({lives} {lives === 1 ? 'vie restante' : 'vies restantes'} ={' '}
-                                  {lives === 4
-                                    ? '3 étoiles'
-                                    : lives >= 2
-                                      ? '2 étoiles'
-                                      : '1 étoile'}
-                                  )
-                                </span>
-                                <p className="text-[9.5px] text-noir-orange bg-noir-orange/10 border border-noir-orange/30 rounded-md px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
-                                  ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite
-                                  complète du chapitre entier.
-                                </p>
+                                <div className="text-[9px] font-ui uppercase text-noir-muted tracking-widest font-bold mt-0.5 flex items-center justify-center gap-1">
+                                  Score
+                                  {dailyRunResult.flawless && (
+                                    <Sparkles
+                                      className="w-2.5 h-2.5"
+                                      style={{ color: DAILY_CHALLENGE_ACCENT.border }}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {gameMode === 'campaign' && (
+                            <motion.div
+                              animate={{ y: [0, -4, 0] }}
+                              transition={{
+                                duration: 2,
+                                repeat: Infinity,
+                                ease: 'easeInOut',
+                              }}
+                              className="mt-5 bg-white/5 border border-white/10 backdrop-blur-sm rounded-lg p-4 w-full max-w-sm flex flex-col items-center"
+                            >
+                              <span className="text-[9px] font-ui text-noir-muted uppercase font-bold tracking-widest">
+                                Étoiles obtenues
+                              </span>
+                              <div className="flex gap-1 mt-1.5">
+                                {[1, 2, 3].map((sIdx) => (
+                                  <Star
+                                    key={sIdx}
+                                    className={`w-6 h-6 ${
+                                      sIdx <= (lives === 4 ? 3 : lives >= 2 ? 2 : 1)
+                                        ? 'text-noir-orange fill-noir-orange drop-shadow-[0_0_6px_rgba(255,92,57,0.55)]'
+                                        : 'text-noir-border fill-noir-border'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                              <span className="text-[10px] text-noir-muted font-ui mt-2 font-medium">
+                                ({lives} {lives === 1 ? 'vie restante' : 'vies restantes'} ={' '}
+                                {lives === 4 ? '3 étoiles' : lives >= 2 ? '2 étoiles' : '1 étoile'})
+                              </span>
+                              <p className="text-[9.5px] text-noir-orange bg-noir-orange/10 border border-noir-orange/30 rounded-md px-2 py-1 mt-2.5 max-w-xs text-center font-bold mb-3.5">
+                                ⚠️ Note : Les étoiles de ce chapitre seront validées à la réussite
+                                complète du chapitre entier.
+                              </p>
+                              <div className="flex items-center gap-2">
                                 <button
-                                  onClick={handleShareScoreCopy}
+                                  onClick={handleNativeShareResult}
                                   className="py-2 px-5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                                 >
                                   <Share2 className="w-3.5 h-3.5" />
                                   Partager mes résultats
                                 </button>
-                              </motion.div>
+                                <button
+                                  onClick={handleDownloadResultImage}
+                                  title="Télécharger l'image"
+                                  aria-label="Télécharger l'image"
+                                  className="p-2.5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg transition-all cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </motion.div>
+                          )}
+
+                          {/* Share & Next navigation */}
+                          <div className="flex flex-wrap gap-3 mt-6 justify-center w-full">
+                            {gameMode === 'campaign' && (
+                              <button
+                                onClick={handleRetryLevel}
+                                className="py-2.5 px-5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                Rejouer / Améliorer mon score
+                              </button>
                             )}
 
-                            {/* Share & Next navigation */}
-                            <div className="flex flex-wrap gap-3 mt-6 justify-center w-full">
-                              {gameMode === 'campaign' && (
+                            {gameMode === 'campaign' ? (
+                              <button
+                                onClick={() => {
+                                  playSfx(300, 'sine', 0.08);
+                                  setSelectedCampaignChapterId(null);
+                                  localStorage.removeItem('connexions_selected_chapter');
+                                  setSelectedCampaignLevelId(null);
+                                  localStorage.removeItem('connexions_selected_level');
+                                }}
+                                className="py-2.5 px-5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
+                              >
+                                Retour aux Chapitres
+                              </button>
+                            ) : (
+                              <>
                                 <button
-                                  onClick={handleRetryLevel}
-                                  className="py-2.5 px-5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5" />
-                                  Rejouer / Améliorer mon score
-                                </button>
-                              )}
-
-                              {gameMode === 'campaign' ? (
-                                <button
-                                  onClick={() => {
-                                    playSfx(300, 'sine', 0.08);
-                                    setSelectedCampaignChapterId(null);
-                                    localStorage.removeItem('connexions_selected_chapter');
-                                    setSelectedCampaignLevelId(null);
-                                    localStorage.removeItem('connexions_selected_level');
-                                  }}
-                                  className="py-2.5 px-5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
-                                >
-                                  Retour aux Chapitres
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={handleShareScoreCopy}
+                                  onClick={handleNativeShareResult}
                                   className="py-2.5 px-5 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                                 >
                                   <Share2 className="w-4 h-4" />
                                   Partager mes résultats
                                 </button>
-                              )}
-
-                              {gameMode === 'campaign' && (
                                 <button
-                                  onClick={() => {
-                                    playSfx(250, 'sine', 0.1);
-                                    const nextIdx = activePuzzleIndex + 1;
-                                    if (nextIdx < PUZZLES.length) {
-                                      const nextPuzzle = PUZZLES[nextIdx];
-                                      setActivePuzzleIndex(nextIdx);
-                                      setSelectedCampaignLevelId(nextPuzzle.id);
-                                      localStorage.setItem(
-                                        'connexions_selected_level',
-                                        nextPuzzle.id.toString(),
-                                      );
-                                      if (nextPuzzle.chapterId !== puzzle.chapterId) {
-                                        setSelectedCampaignChapterId(nextPuzzle.chapterId);
-                                        localStorage.setItem(
-                                          'connexions_selected_chapter',
-                                          nextPuzzle.chapterId.toString(),
-                                        );
-                                      }
-                                      setTimeout(() => {
-                                        const el =
-                                          document.getElementById('active-level-board') ||
-                                          document.getElementById('victory-board');
-                                        if (el) {
-                                          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                        }
-                                      }, 100);
-                                    } else {
-                                      // Last level achieved!
-                                      setSelectedCampaignChapterId(null);
-                                      localStorage.removeItem('connexions_selected_chapter');
-                                      setSelectedCampaignLevelId(null);
-                                      localStorage.removeItem('connexions_selected_level');
-                                    }
-                                  }}
-                                  style={{
-                                    backgroundColor: DIFFICULTY_GLOW_ACCENTS.medium.bg,
-                                    borderWidth: '2px',
-                                    borderColor: DIFFICULTY_GLOW_ACCENTS.medium.border,
-                                    boxShadow: `0 0 20px ${DIFFICULTY_GLOW_ACCENTS.medium.glow}`,
-                                  }}
-                                  className="py-2.5 px-6 backdrop-blur-sm text-white font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1 transition-all duration-200 ease-out cursor-pointer active:scale-95 border"
+                                  onClick={handleDownloadResultImage}
+                                  title="Télécharger l'image"
+                                  aria-label="Télécharger l'image"
+                                  className="py-2.5 px-3 bg-navy-light/60 hover:bg-navy-light/80 backdrop-blur-sm border border-white/10 hover:border-white/20 text-navy-text font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1.5 transition-all cursor-pointer"
                                 >
-                                  Grille Suivante
-                                  <ChevronRight className="w-4 h-4" />
+                                  <Download className="w-4 h-4" />
                                 </button>
-                              )}
-                            </div>
-                          </motion.div>
+                              </>
+                            )}
 
-                          {/* Solved categories displaying fully solved blocks under the victory screen */}
-                          <div className="w-full flex flex-col gap-3 mt-4 font-ui">
-                            <h4 className="text-xs font-ui font-bold text-noir-muted uppercase tracking-wider text-center mb-1">
-                              Catégories trouvées :
-                            </h4>
-                            {solvedCats.map((catIdx) => {
-                              const cat = puzzle.cats[catIdx];
-                              const glow = getDifficultyGlowStyles(cat.difficulty);
-                              return (
-                                <motion.div
-                                  key={cat.name}
-                                  initial={{ opacity: 0, scale: 0.94, y: 4 }}
-                                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                                  style={glow.cardStyle}
-                                  className="w-full rounded-lg p-4 flex flex-col items-center justify-center text-center select-none text-noir-text backdrop-blur-sm transition-all duration-200 ease-out"
-                                >
-                                  <span
-                                    className="text-[10px] uppercase font-ui tracking-widest font-bold mb-0.5"
-                                    style={glow.labelStyle}
-                                  >
-                                    {getDifficultyTitle(cat.difficulty)}
-                                  </span>
-                                  <h3 className="font-display text-lg font-bold tracking-tight leading-tight">
-                                    {cat.name}
-                                  </h3>
-                                  <p className="text-xs font-bold tracking-wide mt-1.5 uppercase opacity-90">
-                                    {cat.words.join('  •  ')}
-                                  </p>
-                                </motion.div>
-                              );
-                            })}
-                          </div>
-                        </>
-                      )}
-
-                      {/* Main game board action bottom pills */}
-                      {!gameEnded && solvedCats.length < 3 && (
-                        <div className="flex flex-wrap items-center justify-center gap-3 mt-6 w-full">
-                          <button
-                            onClick={handleShuffle}
-                            className="py-2.5 px-5 bg-navy-light hover:bg-navy-border text-navy-text border border-navy-border rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            Mélanger
-                          </button>
-
-                          <button
-                            onClick={handleClearSelection}
-                            disabled={selectedWords.length === 0}
-                            className={`py-2.5 px-5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all border bg-navy-light border-navy-border ${
-                              selectedWords.length > 0
-                                ? 'hover:bg-navy-border text-navy-text cursor-pointer'
-                                : 'text-navy-muted cursor-not-allowed'
-                            }`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Désélectionner Tout
-                          </button>
-
-                          <button
-                            onClick={handleSubmitGuess}
-                            disabled={selectedWords.length !== 4}
-                            className={`py-2.5 px-7 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all border ${
-                              selectedWords.length === 4
-                                ? 'bg-gold text-navy border-transparent cursor-pointer hover:opacity-90'
-                                : 'bg-transparent text-navy-muted border-navy-border cursor-not-allowed'
-                            }`}
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Soumettre
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Lower utility buttons row */}
-                      {!gameEnded && solvedCats.length < 3 && (
-                        <div className="w-full flex flex-col items-center gap-3 mt-6 border-t border-navy-border pt-4">
-                          <button
-                            onClick={() => setShowHistory(!showHistory)}
-                            className="py-2 px-4 rounded-md text-xs font-bold flex items-center gap-1.5 bg-navy-light text-navy-text border border-navy-border hover:bg-navy-border cursor-pointer transition-colors"
-                          >
-                            <History className="w-3.5 h-3.5" />
-                            {showHistory ? 'Masquer' : `Tentatives (${guesses.length})`}
-                          </button>
-
-                          {showHistory && (
-                            <motion.div
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: 'auto' }}
-                              className="w-full bg-navy-light border border-navy-border rounded-lg p-4 flex flex-col gap-2"
-                            >
-                              <h4 className="text-xs font-bold text-navy-muted mb-1 flex items-center gap-1.5 uppercase">
-                                Historique des coups :
-                              </h4>
-                              {guesses.length === 0 ? (
-                                <p className="text-xs text-navy-muted italic">
-                                  Aucune tentative sur cette grille.
-                                </p>
-                              ) : (
-                                <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
-                                  {guesses.map((guess, idx) => (
-                                    <div
-                                      key={idx}
-                                      className="flex justify-between items-center bg-navy border border-navy-border rounded-md p-2 px-3 text-xs"
-                                    >
-                                      <span className="font-editorial font-bold text-navy-text truncate">
-                                        {guess.join(', ')}
-                                      </span>
-                                      <div className="flex gap-1 shrink-0 ml-2">
-                                        {guess.map((word, wIdx) => {
-                                          let diff: any = 'easy';
-                                          let catIdx = -1;
-                                          puzzle.cats.forEach((c, cIdx) => {
-                                            if (c.words.includes(word)) {
-                                              diff = c.difficulty;
-                                              catIdx = cIdx;
-                                            }
-                                          });
-                                          // Only reveal the category color once that group has actually been solved,
-                                          // otherwise the dot color would spoil unsolved groupings.
-                                          const isRevealed = solvedCats.includes(catIdx);
-                                          const s = getDifficultyColorStyles(diff);
-                                          return (
-                                            <div
-                                              key={wIdx}
-                                              className={`w-2.5 h-2.5 rounded-sm ${isRevealed ? s.bg : 'bg-navy-border'}`}
-                                              title={word}
-                                            />
-                                          );
-                                        })}
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </motion.div>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  ) : selectedCampaignChapterId !== null ? (
-                    /* Levels Selection placeholder banner when a chapter is chosen but no level has been clicked yet */
-                    <div className="w-full text-center py-12 px-6 bg-navy-light border border-navy-border rounded-lg mt-6 select-none">
-                      <span className="text-4xl p-3 bg-navy border border-navy-border rounded-lg inline-block">
-                        🖋️
-                      </span>
-                      <h3 className="font-editorial text-lg font-bold text-navy-text mt-4">
-                        Niveau en Attente...
-                      </h3>
-                      <p className="text-xs text-navy-muted mt-2 max-w-sm mx-auto leading-relaxed">
-                        Cliquez sur un des <strong className="text-navy-text">niveaux</strong> de ce
-                        chapitre ci-dessus pour révéler sa grille de mots et commencer à jouer !
-                      </p>
-                    </div>
-                  ) : (
-                    /* Chapters Selection placeholder banner when no chapter is chosen */
-                    <div className="w-full text-center py-12 px-6 bg-navy-light border border-navy-border rounded-lg mt-6 select-none">
-                      <span className="text-4xl p-3 bg-navy border border-navy-border rounded-lg inline-block">
-                        📖
-                      </span>
-                      <h3 className="font-editorial text-lg font-bold text-navy-text mt-4">
-                        Votre Plume Attend...
-                      </h3>
-                      <p className="text-xs text-navy-muted mt-2 max-w-sm mx-auto leading-relaxed">
-                        Sélectionnez d'abord un <strong className="text-navy-text">Chapitre</strong>{' '}
-                        littéraire ci-dessus pour révéler ses différentes grilles d'expression, puis
-                        relevez le défi du premier niveau !
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Daily mode stats & Leaderboard ranking display */}
-              {gameMode === 'daily' && (
-                <div className="w-full mt-6 bg-[#EFEFEA] border border-neutral-300 rounded-2xl p-4">
-                  <h3 className="font-serif font-black text-lg text-neutral-900 mb-2 flex items-center gap-1.5">
-                    <Medal className="w-5 h-5 text-amber-500" />
-                    Classement du Défi du Jour
-                  </h3>
-                  <p className="text-xs text-neutral-500 mb-3">
-                    Résolvez aujourd'hui pour voir votre pseudo figurer sur la grille officielle.
-                  </p>
-
-                  <div className="flex flex-col gap-2">
-                    {dailyLeaderboard.map((player, idx) => {
-                      return (
-                        <div
-                          key={idx}
-                          className={`flex items-center justify-between p-2.5 rounded-xl border ${
-                            player.isUser
-                              ? 'bg-amber-100 border-amber-400 font-bold'
-                              : 'bg-white border-neutral-300/80 text-neutral-700'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`w-6 h-6 rounded-lg text-xs font-mono font-black flex items-center justify-center ${
-                                idx === 0
-                                  ? 'bg-yellow-400 text-yellow-950'
-                                  : idx === 1
-                                    ? 'bg-neutral-300 text-neutral-850'
-                                    : idx === 2
-                                      ? 'bg-amber-600 text-amber-50'
-                                      : 'bg-neutral-200 text-neutral-500'
-                              }`}
-                            >
-                              {idx + 1}
-                            </span>
-                            <span className="text-xs truncate max-w-40 font-semibold">
-                              {player.name}
-                            </span>
-                            {player.isUser && (
-                              <span className="bg-neutral-900 text-amber-400 text-[8px] px-1 rounded-sm uppercase tracking-wider font-mono">
-                                Vous
-                              </span>
+                            {gameMode === 'campaign' && (
+                              <button
+                                onClick={() => {
+                                  playSfx(250, 'sine', 0.1);
+                                  const nextIdx = activePuzzleIndex + 1;
+                                  if (nextIdx < PUZZLES.length) {
+                                    const nextPuzzle = PUZZLES[nextIdx];
+                                    setActivePuzzleIndex(nextIdx);
+                                    setSelectedCampaignLevelId(nextPuzzle.id);
+                                    localStorage.setItem(
+                                      'connexions_selected_level',
+                                      nextPuzzle.id.toString(),
+                                    );
+                                    if (nextPuzzle.chapterId !== puzzle.chapterId) {
+                                      setSelectedCampaignChapterId(nextPuzzle.chapterId);
+                                      localStorage.setItem(
+                                        'connexions_selected_chapter',
+                                        nextPuzzle.chapterId.toString(),
+                                      );
+                                    }
+                                    setTimeout(() => {
+                                      const el =
+                                        document.getElementById('active-level-board') ||
+                                        document.getElementById('victory-board');
+                                      if (el) {
+                                        el.scrollIntoView({
+                                          behavior: 'smooth',
+                                          block: 'start',
+                                        });
+                                      }
+                                    }, 100);
+                                  } else {
+                                    // Last level achieved!
+                                    setSelectedCampaignChapterId(null);
+                                    localStorage.removeItem('connexions_selected_chapter');
+                                    setSelectedCampaignLevelId(null);
+                                    localStorage.removeItem('connexions_selected_level');
+                                  }
+                                }}
+                                style={{
+                                  backgroundColor: DIFFICULTY_GLOW_ACCENTS.medium.bg,
+                                  borderWidth: '2px',
+                                  borderColor: DIFFICULTY_GLOW_ACCENTS.medium.border,
+                                  boxShadow: `0 0 20px ${DIFFICULTY_GLOW_ACCENTS.medium.glow}`,
+                                }}
+                                className="py-2.5 px-6 backdrop-blur-sm text-white font-bold rounded-lg text-xs sm:text-sm flex items-center gap-1 transition-all duration-200 ease-out cursor-pointer active:scale-95 border"
+                              >
+                                Grille Suivante
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
                             )}
                           </div>
+                        </motion.div>
 
-                          <div className="flex items-center gap-3 text-xs font-mono">
-                            <span className="text-neutral-400">({player.guessesCount} essais)</span>
-                            <span className="font-bold text-neutral-800">
-                              {formatTime(player.time)}
-                            </span>
-                          </div>
+                        {/* Solved categories displaying fully solved blocks under the victory screen */}
+                        <div className="w-full flex flex-col gap-3 mt-4 font-ui">
+                          <h4 className="text-xs font-ui font-bold text-noir-muted uppercase tracking-wider text-center mb-1">
+                            Catégories trouvées :
+                          </h4>
+                          {solvedCats.map((catIdx) => {
+                            const cat = puzzle.cats[catIdx];
+                            const glow = getDifficultyGlowStyles(cat.difficulty);
+                            return (
+                              <motion.div
+                                key={cat.name}
+                                initial={{ opacity: 0, scale: 0.94, y: 4 }}
+                                animate={{ opacity: 1, scale: 1, y: 0 }}
+                                style={glow.cardStyle}
+                                className="w-full rounded-lg p-4 flex flex-col items-center justify-center text-center select-none text-noir-text backdrop-blur-sm transition-all duration-200 ease-out"
+                              >
+                                <span
+                                  className="text-[10px] uppercase font-ui tracking-widest font-bold mb-0.5"
+                                  style={glow.labelStyle}
+                                >
+                                  {getDifficultyTitle(cat.difficulty)}
+                                </span>
+                                <h3 className="font-display text-lg font-bold tracking-tight leading-tight">
+                                  {cat.name}
+                                </h3>
+                                <p className="text-xs font-bold tracking-wide mt-1.5 uppercase opacity-90">
+                                  {cat.words.join('  •  ')}
+                                </p>
+                              </motion.div>
+                            );
+                          })}
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
+                      </>
+                    )}
 
-            {/* Next-level preview card: only on wide screens, chapter-scoped, level-picker only */}
-            {gameMode === 'campaign' && selectedCampaignChapterId !== null && (
-              <button
-                onClick={() => nextLevelPuzzle && !nextLevelLocked && goToLevel(nextLevelPuzzle)}
-                disabled={!nextLevelPuzzle || nextLevelLocked}
-                title={
-                  nextLevelPuzzle
-                    ? `Niveau ${nextLevelPuzzle.levelId} : ${nextLevelPuzzle.title}`
-                    : undefined
-                }
-                className={`hidden min-[1300px]:flex flex-col justify-between items-end shrink-0 w-[150px] h-[104px] rounded-xl p-3 text-right bg-navy-light/50 backdrop-blur-sm border border-white/10 transition-all duration-200 ease-out sticky top-[340px] ${
-                  nextLevelPuzzle && !nextLevelLocked
-                    ? 'hover:border-white/25 cursor-pointer'
-                    : 'opacity-40 cursor-not-allowed'
-                }`}
-              >
-                <span className="text-[9px] uppercase tracking-widest font-bold text-navy-muted">
-                  {nextLevelPuzzle ? `Niveau ${nextLevelPuzzle.levelId}` : 'Niveau suivant'}
-                </span>
-                <span className="font-sans font-bold text-xs text-navy-text truncate w-full">
-                  {nextLevelPuzzle ? nextLevelPuzzle.title : '—'}
-                </span>
-                <span className="text-navy-muted text-sm">
-                  {nextLevelPuzzle && nextLevelLocked ? '🔒' : '→'}
-                </span>
-              </button>
+                    {/* Main game board action bottom pills */}
+                    {!gameEnded && solvedCats.length < 3 && (
+                      <div className="flex flex-wrap items-center justify-center gap-3 mt-6 w-full">
+                        <button
+                          onClick={handleShuffle}
+                          className="py-2.5 px-5 bg-navy-light hover:bg-navy-border text-navy-text border border-navy-border rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Mélanger
+                        </button>
+
+                        <button
+                          onClick={handleClearSelection}
+                          disabled={selectedWords.length === 0}
+                          className={`py-2.5 px-5 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all border bg-navy-light border-navy-border ${
+                            selectedWords.length > 0
+                              ? 'hover:bg-navy-border text-navy-text cursor-pointer'
+                              : 'text-navy-muted cursor-not-allowed'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Désélectionner Tout
+                        </button>
+
+                        <button
+                          onClick={handleSubmitGuess}
+                          disabled={selectedWords.length !== 4}
+                          className={`py-2.5 px-7 rounded-lg text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-all border ${
+                            selectedWords.length === 4
+                              ? 'bg-gold text-navy border-transparent cursor-pointer hover:opacity-90'
+                              : 'bg-transparent text-navy-muted border-navy-border cursor-not-allowed'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Soumettre
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Lower utility buttons row */}
+                    {!gameEnded && solvedCats.length < 3 && (
+                      <div className="w-full flex flex-col items-center gap-3 mt-6 border-t border-navy-border pt-4">
+                        <button
+                          onClick={() => setShowHistory(!showHistory)}
+                          className="py-2 px-4 rounded-md text-xs font-bold flex items-center gap-1.5 bg-navy-light text-navy-text border border-navy-border hover:bg-navy-border cursor-pointer transition-colors"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          {showHistory ? 'Masquer' : `Tentatives (${guesses.length})`}
+                        </button>
+
+                        {showHistory && (
+                          <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            className="w-full bg-navy-light border border-navy-border rounded-lg p-4 flex flex-col gap-2"
+                          >
+                            <h4 className="text-xs font-bold text-navy-muted mb-1 flex items-center gap-1.5 uppercase">
+                              Historique des coups :
+                            </h4>
+                            {guesses.length === 0 ? (
+                              <p className="text-xs text-navy-muted italic">
+                                Aucune tentative sur cette grille.
+                              </p>
+                            ) : (
+                              <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
+                                {guesses.map((guess, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="flex justify-between items-center bg-navy border border-navy-border rounded-md p-2 px-3 text-xs"
+                                  >
+                                    <span className="font-editorial font-bold text-navy-text truncate">
+                                      {guess.join(', ')}
+                                    </span>
+                                    <div className="flex gap-1 shrink-0 ml-2">
+                                      {guess.map((word, wIdx) => {
+                                        let diff: any = 'easy';
+                                        let catIdx = -1;
+                                        puzzle.cats.forEach((c, cIdx) => {
+                                          if (c.words.includes(word)) {
+                                            diff = c.difficulty;
+                                            catIdx = cIdx;
+                                          }
+                                        });
+                                        // Only reveal the category color once that group has actually been solved,
+                                        // otherwise the dot color would spoil unsolved groupings.
+                                        const isRevealed = solvedCats.includes(catIdx);
+                                        const s = getDifficultyColorStyles(diff);
+                                        return (
+                                          <div
+                                            key={wIdx}
+                                            className={`w-2.5 h-2.5 rounded-sm ${isRevealed ? s.bg : 'bg-navy-border'}`}
+                                            title={word}
+                                          />
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </motion.div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : selectedCampaignChapterId !== null ? (
+                  /* Levels Selection placeholder banner when a chapter is chosen but no level has been clicked yet */
+                  <div className="w-full text-center py-12 px-6 bg-navy-light border border-navy-border rounded-lg mt-6 select-none">
+                    <span className="text-4xl p-3 bg-navy border border-navy-border rounded-lg inline-block">
+                      🖋️
+                    </span>
+                    <h3 className="font-editorial text-lg font-bold text-navy-text mt-4">
+                      Niveau en Attente...
+                    </h3>
+                    <p className="text-xs text-navy-muted mt-2 max-w-sm mx-auto leading-relaxed">
+                      Cliquez sur un des <strong className="text-navy-text">niveaux</strong> de ce
+                      chapitre ci-dessus pour révéler sa grille de mots et commencer à jouer !
+                    </p>
+                  </div>
+                ) : (
+                  /* Chapters Selection placeholder banner when no chapter is chosen */
+                  <div className="w-full text-center py-12 px-6 bg-navy-light border border-navy-border rounded-lg mt-6 select-none">
+                    <span className="text-4xl p-3 bg-navy border border-navy-border rounded-lg inline-block">
+                      📖
+                    </span>
+                    <h3 className="font-editorial text-lg font-bold text-navy-text mt-4">
+                      Votre Plume Attend...
+                    </h3>
+                    <p className="text-xs text-navy-muted mt-2 max-w-sm mx-auto leading-relaxed">
+                      Sélectionnez d'abord un <strong className="text-navy-text">Chapitre</strong>{' '}
+                      littéraire ci-dessus pour révéler ses différentes grilles d'expression, puis
+                      relevez le défi du premier niveau !
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Daily mode stats & Leaderboard ranking display — same dark glassmorphism +
+                translucent-glow language as the rest of the game, tinted with the Daily
+                Challenge's own ruby accent instead of a generic gold/silver/bronze podium. */}
+            {gameMode === 'daily' && (
+              <div className="w-full mt-6 bg-navy-light/50 backdrop-blur-sm border border-white/10 rounded-2xl p-4">
+                <h3 className="font-editorial font-bold text-lg text-navy-text mb-1.5 flex items-center gap-1.5">
+                  <Medal className="w-5 h-5" style={{ color: DAILY_CHALLENGE_ACCENT.border }} />
+                  Classement du Défi du Jour
+                </h3>
+                <p className="text-xs text-navy-muted mb-3 font-semibold">
+                  Résolvez aujourd'hui pour voir votre pseudo figurer sur la grille officielle.
+                </p>
+
+                <div className="flex flex-col gap-2">
+                  {dailyLeaderboard.map((player, idx) => {
+                    const isPodium = idx < 3;
+                    const rowStyle: React.CSSProperties | undefined = player.isUser
+                      ? {
+                          backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                          borderColor: DAILY_CHALLENGE_ACCENT.border,
+                          boxShadow: `0 0 16px ${DAILY_CHALLENGE_ACCENT.glow}`,
+                        }
+                      : isPodium
+                        ? {
+                            backgroundColor: `rgba(229, 72, 77, ${0.14 - idx * 0.03})`,
+                            borderColor: `rgba(229, 72, 77, ${0.5 - idx * 0.13})`,
+                            boxShadow: `0 0 ${14 - idx * 4}px rgba(229, 72, 77, ${0.22 - idx * 0.06})`,
+                          }
+                        : undefined;
+
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex items-center justify-between p-2.5 rounded-xl border backdrop-blur-sm transition-all ${
+                          player.isUser
+                            ? 'border-2'
+                            : isPodium
+                              ? 'border'
+                              : 'border-white/10 bg-white/5'
+                        }`}
+                        style={rowStyle}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-6 h-6 rounded-lg text-xs font-mono font-black flex items-center justify-center shrink-0"
+                            style={
+                              isPodium || player.isUser
+                                ? {
+                                    backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                                    color: DAILY_CHALLENGE_ACCENT.border,
+                                    border: `1px solid ${DAILY_CHALLENGE_ACCENT.border}`,
+                                  }
+                                : { backgroundColor: 'rgba(255,255,255,0.08)', color: '#9aa3b8' }
+                            }
+                          >
+                            {idx + 1}
+                          </span>
+                          <span className="text-xs truncate max-w-24 sm:max-w-40 font-semibold text-navy-text">
+                            {player.name}
+                          </span>
+                          {player.flawless && (
+                            <span
+                              className="flex items-center gap-0.5 text-[8px] px-1 py-0.5 rounded-sm uppercase tracking-wider font-mono font-bold shrink-0"
+                              style={{
+                                backgroundColor: DAILY_CHALLENGE_ACCENT.bg,
+                                color: DAILY_CHALLENGE_ACCENT.border,
+                              }}
+                              title="Sans-faute"
+                            >
+                              <Sparkles className="w-2.5 h-2.5" />
+                              <span className="hidden sm:inline">Sans-faute</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col items-end shrink-0 pl-2">
+                          <span
+                            className="font-display font-bold text-sm tabular-nums"
+                            style={{
+                              color:
+                                isPodium || player.isUser ? DAILY_CHALLENGE_ACCENT.border : '#f5f1e6',
+                            }}
+                          >
+                            {Math.round(player.score)}
+                          </span>
+                          <span className="text-[9.5px] font-mono text-navy-muted whitespace-nowrap">
+                            {formatTime(Math.round(player.timeMs / 1000))} · {player.errors} err.
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -4604,7 +5140,7 @@ export default function App() {
               </div>
 
               <div className="mt-4 pt-3 border-t border-neutral-200 text-[10px] text-center text-neutral-400 font-mono">
-                Petit Robert de Connexions
+                Petit Robert de Trame
               </div>
             </motion.aside>
           )}

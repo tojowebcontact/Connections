@@ -1,5 +1,5 @@
 {
-  "name": "Connexions",
+  "name": "Trame",
   "description": "Jeu de connexions de mots en français, inspiré de Connections.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
