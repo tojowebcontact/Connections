@@ -1744,6 +1744,26 @@ export default function App() {
       ? DAILY_CHALLENGE_ACCENT
       : CHAPTER_CELL_ACCENTS[displayChapterId || 1] || CHAPTER_CELL_ACCENTS[1];
 
+  // Anchors for the "jump to the game board" scroll — active-level-board is what's normally
+  // visible; victory-board takes over once a level is won and the header hides itself.
+  const activeLevelBoardRef = useRef<HTMLDivElement>(null);
+  const victoryBoardRef = useRef<HTMLDivElement>(null);
+
+  // Shared by every entry point that activates a level (level-picker cards, chapter cards,
+  // prev/next chapter shortcuts, the post-victory "next level" button): smooth-scrolls the
+  // game board to the top of the viewport. Double rAF instead of a fixed setTimeout — it
+  // fires on the next paint after the state updates that reveal/refresh the board have
+  // actually committed, rather than guessing a delay that could be too short (still hidden)
+  // or too long (a noticeable pause before the scroll kicks in).
+  const scrollToGameBoard = () => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = activeLevelBoardRef.current || victoryBoardRef.current;
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+  };
+
   // Instant, in-place level switch (no reload): resets selection, loads the target
   // puzzle, and keeps the current chapter untouched. Used by the level-picker's cards.
   const goToLevel = (target: Puzzle) => {
@@ -1759,13 +1779,7 @@ export default function App() {
     setGameEnded(targetAlreadyCompleted);
     setResultStatus(targetAlreadyCompleted ? 'won' : null);
     localStorage.setItem('connexions_selected_level', target.id.toString());
-    setTimeout(() => {
-      const el =
-        document.getElementById('active-level-board') || document.getElementById('victory-board');
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    }, 100);
+    scrollToGameBoard();
   };
 
   // --- Campaign Calculations for Majestic Dashboard ---
@@ -1929,68 +1943,73 @@ export default function App() {
       const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
       audioCtxRef.current = audioCtx;
 
+      // Sweet French Jazzy/Lounge progression: Cmaj7 -> Am7 -> Dm7 -> G7
+      const progression = [
+        { bass: 65.41, chords: [130.81, 196.0, 246.94, 329.63] }, // C2, C3, G3, B3, E4
+        { bass: 55.0, chords: [110.0, 164.81, 220.0, 261.63] }, // A1, A2, E3, A3, C4
+        { bass: 73.42, chords: [146.83, 220.0, 293.66, 349.23] }, // D2, D3, A3, D4, F4
+        { bass: 49.0, chords: [98.0, 146.83, 196.0, 246.94] }, // G1, G2, D3, G3, B3
+      ];
+
+      const STEP_DURATION = 0.315; // ~95 BPM upbeat swing
+      const LOOKAHEAD_TIME = 0.1; // schedule up to 100ms of notes ahead on the audio clock
+      const POLL_INTERVAL_MS = 25; // how often we check whether it's time to schedule more
+
       let step = 0;
       let chordIndex = 0;
+      let nextStepTime = audioCtx.currentTime;
 
-      // note triggering scheduler running at 315ms per step (~95 BPM upbeat swing)
-      schedulerIntervalRef.current = setInterval(() => {
-        if (!musicEnabled || audioCtx.state === 'suspended') return;
+      // Custom synthesizer note generator helper
+      const triggerSynthNote = (
+        time: number,
+        freq: number,
+        vol: number,
+        attackTime: number,
+        decayTime: number,
+      ) => {
+        const osc = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        const filterNode = audioCtx.createBiquadFilter();
 
-        // Sweet French Jazzy/Lounge progression: Cmaj7 -> Am7 -> Dm7 -> G7
-        const progression = [
-          { bass: 65.41, chords: [130.81, 196.0, 246.94, 329.63] }, // C2, C3, G3, B3, E4
-          { bass: 55.0, chords: [110.0, 164.81, 220.0, 261.63] }, // A1, A2, E3, A3, C4
-          { bass: 73.42, chords: [146.83, 220.0, 293.66, 349.23] }, // D2, D3, A3, D4, F4
-          { bass: 49.0, chords: [98.0, 146.83, 196.0, 246.94] }, // G1, G2, D3, G3, B3
-        ];
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, time);
 
-        const active = progression[chordIndex];
-        const time = audioCtx.currentTime;
+        // Subtle lofi organic pitch tremor (vibrato)
+        const vibratoOsc = audioCtx.createOscillator();
+        const vibratoGain = audioCtx.createGain();
+        vibratoOsc.frequency.value = 4.8;
+        vibratoGain.gain.value = 1.3;
+        vibratoOsc.connect(vibratoGain);
+        vibratoGain.connect(osc.frequency);
+        vibratoOsc.start(time);
+        vibratoOsc.stop(time + attackTime + decayTime + 0.1);
 
-        // Custom synthesizer note generator helper
-        const triggerSynthNote = (
-          freq: number,
-          vol: number,
-          attackTime: number,
-          decayTime: number,
-        ) => {
-          const osc = audioCtx.createOscillator();
-          const gainNode = audioCtx.createGain();
-          const filterNode = audioCtx.createBiquadFilter();
+        // Lowpass filter for warm cafe feel
+        filterNode.type = 'lowpass';
+        filterNode.frequency.setValueAtTime(700, time);
 
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, time);
+        // Volume Envelope
+        gainNode.gain.setValueAtTime(0, time);
+        gainNode.gain.linearRampToValueAtTime(vol, time + attackTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.0001, time + attackTime + decayTime);
 
-          // Subtle lofi organic pitch tremor (vibrato)
-          const vibratoOsc = audioCtx.createOscillator();
-          const vibratoGain = audioCtx.createGain();
-          vibratoOsc.frequency.value = 4.8;
-          vibratoGain.gain.value = 1.3;
-          vibratoOsc.connect(vibratoGain);
-          vibratoGain.connect(osc.frequency);
-          vibratoOsc.start();
+        osc.connect(filterNode);
+        filterNode.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
 
-          // Lowpass filter for warm cafe feel
-          filterNode.type = 'lowpass';
-          filterNode.frequency.setValueAtTime(700, time);
+        osc.start(time);
+        osc.stop(time + attackTime + decayTime + 0.1);
+      };
 
-          // Volume Envelope
-          gainNode.gain.setValueAtTime(0, time);
-          gainNode.gain.linearRampToValueAtTime(vol, time + attackTime);
-          gainNode.gain.exponentialRampToValueAtTime(0.0001, time + attackTime + decayTime);
+      // Schedules every sound for a single step at a precise, predetermined audio-clock time
+      // (never "now") — this is what keeps the groove steady even if the poller below gets
+      // delayed by main-thread work (a page transition, a heavy re-render, etc.).
+      const scheduleStep = (stepToPlay: number, chordToPlay: number, time: number) => {
+        const active = progression[chordToPlay];
 
-          osc.connect(filterNode);
-          filterNode.connect(gainNode);
-          gainNode.connect(audioCtx.destination);
-
-          osc.start();
-          osc.stop(time + attackTime + decayTime + 0.1);
-        };
-
-        // Synthesize the 8-step groove pattern
-        if (step === 0 || step === 4) {
+        if (stepToPlay === 0 || stepToPlay === 4) {
           // Deep warm bass note
-          triggerSynthNote(active.bass, 0.18, 0.08, 0.5);
+          triggerSynthNote(time, active.bass, 0.18, 0.08, 0.5);
 
           // Woodblock/rimshot rhythm click
           const rimOsc = audioCtx.createOscillator();
@@ -2003,23 +2022,23 @@ export default function App() {
 
           rimOsc.connect(rimGain);
           rimGain.connect(audioCtx.destination);
-          rimOsc.start();
+          rimOsc.start(time);
           rimOsc.stop(time + 0.025);
         }
 
-        if (step === 2 || step === 5) {
+        if (stepToPlay === 2 || stepToPlay === 5) {
           // Play high melodic bells
-          const melodyFreq = step === 2 ? active.chords[3] * 1.5 : active.chords[2] * 2.0;
-          triggerSynthNote(melodyFreq, 0.08, 0.04, 0.35);
+          const melodyFreq = stepToPlay === 2 ? active.chords[3] * 1.5 : active.chords[2] * 2.0;
+          triggerSynthNote(time, melodyFreq, 0.08, 0.04, 0.35);
         }
 
-        if (step === 1 || step === 3 || step === 6) {
+        if (stepToPlay === 1 || stepToPlay === 3 || stepToPlay === 6) {
           // Faint middle chord accompaniment
-          const chordFreq = active.chords[step % active.chords.length];
-          triggerSynthNote(chordFreq, 0.09, 0.06, 0.25);
+          const chordFreq = active.chords[stepToPlay % active.chords.length];
+          triggerSynthNote(time, chordFreq, 0.09, 0.06, 0.25);
         }
 
-        if (step === 7) {
+        if (stepToPlay === 7) {
           // Micro brush brush/shaker beat
           const shakerOsc = audioCtx.createOscillator();
           const shakerGain = audioCtx.createGain();
@@ -2039,16 +2058,35 @@ export default function App() {
           shakerFilter.connect(shakerGain);
           shakerGain.connect(audioCtx.destination);
 
-          shakerOsc.start();
+          shakerOsc.start(time);
           shakerOsc.stop(time + 0.025);
         }
+      };
 
-        // Cycle rhythm steps and progression
-        step = (step + 1) % 8;
-        if (step === 0) {
-          chordIndex = (chordIndex + 1) % progression.length;
+      // Frequent, lightweight poller (unlike the old per-note setInterval, its own timing
+      // jitter doesn't matter) that tops up a short lookahead buffer of precisely-scheduled
+      // notes. If the main thread stalls — e.g. during a page/section switch — and this poll
+      // fires late, the `while` loop below simply schedules everything that fell within the
+      // window in one pass; the notes themselves stay locked to the audio clock instead of
+      // drifting, so the tempo never audibly slows or warps.
+      schedulerIntervalRef.current = setInterval(() => {
+        if (!musicEnabled || audioCtx.state === 'suspended') return;
+
+        // If we've fallen far behind (long suspension, backgrounded tab), resync instead of
+        // bursting through a long backlog of steps all at once.
+        if (nextStepTime < audioCtx.currentTime) {
+          nextStepTime = audioCtx.currentTime + 0.05;
         }
-      }, 315);
+
+        while (nextStepTime < audioCtx.currentTime + LOOKAHEAD_TIME) {
+          scheduleStep(step, chordIndex, nextStepTime);
+          nextStepTime += STEP_DURATION;
+          step = (step + 1) % 8;
+          if (step === 0) {
+            chordIndex = (chordIndex + 1) % progression.length;
+          }
+        }
+      }, POLL_INTERVAL_MS);
     } catch (e) {
       console.warn('Failed to start synthesizer audio context', e);
     }
@@ -2071,6 +2109,30 @@ export default function App() {
       audioCtxRef.current.resume().catch(() => {});
     }
   };
+
+  // Browsers create AudioContext in a "suspended" state until the page has received a user
+  // gesture, so the ambient music context created on mount (before any interaction) starts
+  // silent. handleUserGestureAudioTrigger() only fires from specific in-game action handlers,
+  // which misses the common case of a player's first click landing somewhere else entirely
+  // (nav, a card, the music button's own toggle). This listens for the very first pointer/key
+  // interaction anywhere on the page, resumes whatever context already exists, then removes
+  // itself — after which the browser's "sticky activation" means every future AudioContext
+  // this page creates starts unsuspended too, so this only ever needs to run once.
+  useEffect(() => {
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'touchstart'];
+    const unlockAudio = () => {
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      // Whichever event fires first unlocks audio for good (sticky activation) — remove every
+      // listener immediately instead of leaving the other two armed for the rest of the session.
+      events.forEach((evt) => window.removeEventListener(evt, unlockAudio));
+    };
+    events.forEach((evt) => window.addEventListener(evt, unlockAudio));
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, unlockAudio));
+    };
+  }, []);
 
   // --- Daily Timer Effect ---
   useEffect(() => {
@@ -3655,6 +3717,7 @@ export default function App() {
                                   'connexions_selected_level',
                                   targetLevel.id.toString(),
                                 );
+                                scrollToGameBoard();
                               }
                             }}
                             className="relative aspect-[16/11] sm:aspect-[3/2] rounded-xl overflow-hidden text-left transition-all duration-200 cursor-pointer group hover:-translate-y-0.5 hover:shadow-xl"
@@ -3777,8 +3840,8 @@ export default function App() {
                           </div>
 
                           {/* Chapter level grid selection */}
-                          <div className="bg-noir-bg border border-noir-border rounded-lg p-4">
-                            <div className="flex justify-between items-center mb-3">
+                          <div className="bg-noir-bg border border-noir-border rounded-lg p-3">
+                            <div className="flex justify-between items-center mb-2">
                               <h3 className="text-[10px] font-ui tracking-wider text-noir-muted uppercase font-bold">
                                 Sélectionnez une Grille :
                               </h3>
@@ -3798,7 +3861,7 @@ export default function App() {
 
                             {/* Level cards grid: same glassmorphism + glow language as the word
                                 grid's own cards. No mini-grid icon - just label, title, status. */}
-                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                               {chPuzzles.map((p) => {
                                 const isCompleted = isLevelCompleted(p.id);
                                 const isBoss = p.levelId === 5;
@@ -3837,7 +3900,7 @@ export default function App() {
                                           }
                                         : undefined
                                     }
-                                    className={`relative flex flex-col justify-between gap-2 min-h-[112px] rounded-[14px] p-3 text-left border backdrop-blur-sm transition-all duration-200 ease-out ${
+                                    className={`relative flex flex-col justify-between gap-1.5 min-h-[76px] rounded-[14px] p-2.5 text-left border backdrop-blur-sm transition-all duration-200 ease-out ${
                                       isLocked
                                         ? 'bg-white/[0.02] border-white/[0.06] text-noir-muted cursor-not-allowed opacity-60'
                                         : isCompleted
@@ -3895,7 +3958,7 @@ export default function App() {
                           </div>
 
                           {/* Fast chapter swap navigation row */}
-                          <div className="flex items-center justify-between mt-5 border-t border-noir-border pt-4 text-xs font-semibold text-noir-muted w-full mb-1">
+                          <div className="flex items-center justify-between mt-3 border-t border-noir-border pt-3 text-xs font-semibold text-noir-muted w-full mb-1">
                             <button
                               disabled={ch.id === 1}
                               onClick={() => {
@@ -3916,6 +3979,7 @@ export default function App() {
                                     'connexions_selected_level',
                                     targetLevel.id.toString(),
                                   );
+                                  scrollToGameBoard();
                                 } else {
                                   setSelectedCampaignLevelId(null);
                                   localStorage.removeItem('connexions_selected_level');
@@ -3962,6 +4026,7 @@ export default function App() {
                                     'connexions_selected_level',
                                     targetLevel.id.toString(),
                                   );
+                                  scrollToGameBoard();
                                 } else {
                                   setSelectedCampaignLevelId(null);
                                   localStorage.removeItem('connexions_selected_level');
@@ -4130,9 +4195,10 @@ export default function App() {
                   !(gameEnded && resultStatus === 'won') && (
                     <motion.div
                       id="active-level-board"
+                      ref={activeLevelBoardRef}
                       initial={{ opacity: 0, y: -10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className="w-full bg-navy-light border border-navy-border rounded-lg p-5 mb-4 flex items-center gap-4 justify-center md:justify-start text-center md:text-left scroll-mt-6"
+                      className="w-full bg-navy-light border border-navy-border rounded-lg p-3 mb-3 flex items-center gap-3 justify-center md:justify-start text-center md:text-left scroll-mt-32 lg:scroll-mt-20"
                     >
                       {gameMode === 'campaign' &&
                         (() => {
@@ -4142,14 +4208,14 @@ export default function App() {
                             CHAPTER_ICONS[(puzzle.chapterId - 1) % CHAPTER_ICONS.length];
                           return (
                             <span
-                              className="flex items-center justify-center p-2 rounded-lg shrink-0 border backdrop-blur-sm"
+                              className="flex items-center justify-center p-1.5 rounded-lg shrink-0 border backdrop-blur-sm"
                               style={{
                                 backgroundColor: headerAccent.glow,
                                 borderColor: `${headerAccent.border}40`,
                               }}
                             >
                               <HeaderChapterIcon
-                                className="w-6 h-6"
+                                className="w-5 h-5"
                                 style={{ color: headerAccent.border }}
                                 strokeWidth={1.5}
                               />
@@ -4169,7 +4235,7 @@ export default function App() {
                             </span>
                           )}
                         </div>
-                        <h2 className="font-editorial font-bold text-xl text-navy-text mt-1 leading-tight">
+                        <h2 className="font-editorial font-bold text-xl text-navy-text mt-0.5 leading-tight">
                           {gameMode === 'campaign' ? `Grille de l'Auteur` : `Le Défi du Jour`}
                         </h2>
                       </div>
@@ -4178,14 +4244,15 @@ export default function App() {
 
                 {/* Notification / Alert Status Message banner */}
                 {!(gameEnded && resultStatus === 'won') && (
-                  <div className="w-full mt-5 mb-2 px-1">
+                  <div className="w-full mt-3 mb-1.5 px-1">
                     <AnimatePresence mode="wait">
                       <motion.div
                         key={statusMessage.text || 'empty'}
-                        initial={{ opacity: 0, scale: 0.96, y: -4 }}
-                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.96, y: 4 }}
-                        className={`w-full min-h-[46px] flex items-center justify-center text-center px-4 py-2.5 rounded-lg border transition-all duration-200 ${
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.25, ease: 'easeOut' }}
+                        className={`w-full min-h-[34px] flex items-center justify-center text-center px-4 py-1.5 rounded-lg border ${
                           !statusMessage.text
                             ? 'border-navy-border bg-navy-light'
                             : statusMessage.type === 'error'
@@ -4246,9 +4313,13 @@ export default function App() {
                 {gameMode !== 'campaign' ||
                 (selectedCampaignChapterId !== null && selectedCampaignLevelId !== null) ? (
                   <>
-                    {/* Solved categories displaying fully solved blocks */}
+                    {/* Solved categories displaying fully solved blocks. No bottom margin when
+                        there's nothing solved yet — otherwise this leaves a phantom gap between
+                        the status banner and the grid on a fresh puzzle. */}
                     {!(gameEnded && resultStatus === 'won') && (
-                      <div className="w-full flex flex-col gap-3 mb-4 font-ui">
+                      <div
+                        className={`w-full flex flex-col gap-3 font-ui ${solvedCats.length > 0 ? 'mb-3' : ''}`}
+                      >
                         <AnimatePresence mode="popLayout">
                           {solvedCats.map((catIdx) => {
                             const cat = puzzle.cats[catIdx];
@@ -4355,7 +4426,7 @@ export default function App() {
                                     id={`cell-${item.word}`}
                                     onClick={() => handleWordClick(item.word)}
                                     style={cellTheme.style}
-                                    className={`cell-interactive w-full aspect-square md:h-[88px] md:aspect-auto rounded-2xl p-2.5 flex items-center justify-center text-center font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer focus:outline-none select-none border transition-all duration-150 ${cellTheme.className}`}
+                                    className={`cell-interactive w-full aspect-square md:h-[88px] md:aspect-auto rounded-2xl p-2 flex items-center justify-center text-center font-sans text-xs sm:text-sm font-semibold tracking-wide cursor-pointer focus:outline-none select-none border transition-all duration-150 ${cellTheme.className}`}
                                   >
                                     <span className="hyphens-auto line-clamp-3 leading-snug w-full px-0.5 break-all">
                                       {item.word}
@@ -4550,9 +4621,10 @@ export default function App() {
                       <>
                         <motion.div
                           id="victory-board"
+                          ref={victoryBoardRef}
                           initial={{ opacity: 0, y: 12 }}
                           animate={{ opacity: 1, y: 0 }}
-                          className="w-full bg-navy-light/50 backdrop-blur-sm border border-white/10 rounded-lg p-6 mt-6 text-center flex flex-col items-center scroll-mt-6 font-ui"
+                          className="w-full bg-navy-light/50 backdrop-blur-sm border border-white/10 rounded-lg p-6 mt-6 text-center flex flex-col items-center scroll-mt-32 lg:scroll-mt-20 font-ui"
                         >
                           <span
                             className="text-[10px] font-ui uppercase px-2.5 py-0.5 rounded-md font-bold mb-3 inline-block tracking-wider border"
@@ -4756,17 +4828,7 @@ export default function App() {
                                         nextPuzzle.chapterId.toString(),
                                       );
                                     }
-                                    setTimeout(() => {
-                                      const el =
-                                        document.getElementById('active-level-board') ||
-                                        document.getElementById('victory-board');
-                                      if (el) {
-                                        el.scrollIntoView({
-                                          behavior: 'smooth',
-                                          block: 'start',
-                                        });
-                                      }
-                                    }, 100);
+                                    scrollToGameBoard();
                                   } else {
                                     // Last level achieved!
                                     setSelectedCampaignChapterId(null);
